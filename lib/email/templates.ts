@@ -534,7 +534,23 @@ export interface InvestorListingEmailData {
   unsubscribeUrl?: string | null;
 }
 
+export type ListingCampaignPurpose = "investor" | "un" | "medical" | "rebny";
+
 export function investorListingEmail(d: InvestorListingEmailData): string {
+  return listingCampaignEmail([d], "investor");
+}
+
+/** Existing listing layout, one shared footer and independently gated listing sections. */
+export function listingCampaignEmail(listings: readonly InvestorListingEmailData[], purpose: ListingCampaignPurpose): string {
+  const combined = purpose === "un" || purpose === "rebny";
+  if (listings.length !== (combined ? 2 : 1)) throw new Error("Invalid listing count for campaign purpose");
+  const d = listings[0];
+  const campaignTitle: Record<ListingCampaignPurpose, string> = {
+    investor: "1031 Replacement Property",
+    un: "Two Midtown Property Opportunities",
+    medical: "Medical Office Opportunity",
+    rebny: "Two Listing Opportunities",
+  };
   // Palette + fonts match mallan.nyc: slate accent (no gold — too low-contrast),
   // dark-slate text (no pure black), Urbanist display + Inter body. `gold`/`serif`
   // keep their legacy names to avoid churn but now hold the site's slate + Urbanist.
@@ -555,6 +571,7 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
   const officePhone = d.officePhone || "646-258-4460";
   const unsub = d.unsubscribeUrl || `${BASE_URL}/unsubscribe`;
 
+  function renderListing(d: InvestorListingEmailData, index: number): string {
   // NO hard-coded defaults — the campaign UI is exposed on every listing row, so
   // listing-specific copy must come from the compose step (or listing data) and
   // NEVER a baked-in default, or a blank compose would advertise false facts for
@@ -565,8 +582,9 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
   const locationBullets = (d.locationBlurb && d.locationBlurb.trim())
     ? d.locationBlurb.split("\n").map((s) => s.trim()).filter(Boolean)
     : [];
-  const beds = d.beds != null ? `${d.beds} Bed` : null;
-  const baths = d.baths != null ? `${d.baths} Bath` : null;
+  const office = purpose === "medical" || (purpose === "un" && index === 0);
+  const beds = !office && d.beds != null ? `${d.beds} Bed` : null;
+  const baths = !office && d.baths != null ? `${d.baths} Bath` : null;
   const sqftStr = d.sqft != null ? `${Math.round(d.sqft).toLocaleString("en-US")} SF` : null;
   const specLine = [beds, baths, sqftStr, d.propertyType].filter(Boolean).join("  ·  ");
 
@@ -586,7 +604,7 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
     <a href="${url}" style="display:block;padding:13px 8px;border:1px solid ${ink};color:${ink};font-size:12px;font-weight:700;letter-spacing:.4px;text-decoration:none;border-radius:3px;font-family:${sans};text-align:center;">${p(label)}</a>`;
 
   // Key figures — a clean LIGHT row (no dark block): Price · Interior · Maintenance · Cap Rate.
-  const capStr = d.metrics && d.metrics.capRatePct != null ? `${d.metrics.capRatePct.toFixed(1)}%` : null;
+  const capStr = !office && purpose === "investor" && d.metrics && d.metrics.capRatePct != null ? `${d.metrics.capRatePct.toFixed(1)}%` : null;
   const stats = [
     { label: "Price", value: d.price },
     { label: "Interior", value: d.sqft != null ? `${Math.round(d.sqft).toLocaleString("en-US")} SF` : null },
@@ -601,7 +619,8 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
       </td>`).join("")
   }</tr></table>`;
 
-  const heroHtml = d.primaryPhotoUrl
+  // UN office: do not show an unreviewed medical photo. Use the canonical floor plan.
+  const heroHtml = !(purpose === "un" && index === 0) && d.primaryPhotoUrl
     ? `<img src="${p(d.primaryPhotoUrl)}" alt="${p(d.address)}" width="600" style="width:100%;max-width:600px;height:auto;display:block;">`
     : "";
   const floorSection = d.floorPlanUrl
@@ -611,14 +630,7 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
        </td></tr>`
     : "";
 
-  const body = `
-    <!-- Header: company name + instant "what is this" label -->
-    <tr><td align="center" style="padding:26px 32px 18px;border-bottom:2px solid ${gold};">
-      <img src="${logo}" alt="Mallan Real Estate" height="34" style="height:34px;width:auto;display:block;margin:0 auto 9px;">
-      <p style="margin:0;font-size:17px;letter-spacing:4px;font-weight:700;color:${ink};font-family:${serif};">MALLAN REAL ESTATE</p>
-      <p style="margin:10px 0 0;font-size:15px;letter-spacing:2px;text-transform:uppercase;color:${gold};font-weight:700;font-family:${sans};">1031 Replacement Property</p>
-    </td></tr>
-
+  return `
     <!-- Hero -->
     <tr><td style="padding:0;">${heroHtml}</td></tr>
 
@@ -632,10 +644,13 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
 
     <!-- Figures -->
     <tr><td style="padding:18px 32px 0;">${bandHtml}</td></tr>
-    <!-- Interactive calculators on the listing page -->
+    ${purpose === "investor" ? `<!-- Interactive calculators on the listing page -->
     <tr><td align="center" style="padding:14px 32px 0;">
       <a href="${d.detailUrl}#investor-calculator" style="font-size:14px;color:${gold};font-weight:700;text-decoration:none;font-family:${sans};letter-spacing:.2px;">&#128200; Cash-on-Cash &nbsp;&middot;&nbsp; &#128202; ROI calculator &rarr;</a>
-    </td></tr>
+    </td></tr>` : ""}
+
+    ${d.headline ? `<tr><td style="padding:20px 32px 0;"><p style="margin:0;font-size:18px;font-weight:700;color:${ink};font-family:${serif};">${p(d.headline)}</p></td></tr>` : ""}
+    ${!office && (d.currentRent || d.leaseExpiration) ? `<tr><td style="padding:12px 32px 0;font-size:14px;color:${ink};font-family:${sans};">${d.currentRent ? `Current rent: ${p(d.currentRent)}` : ""}${d.currentRent && d.leaseExpiration ? " &nbsp;|&nbsp; " : ""}${d.leaseExpiration ? `Lease through: ${p(d.leaseExpiration)}` : ""}</td></tr>` : ""}
 
     ${hook ? `<!-- Hook: the one-second value proposition -->
     <tr><td style="padding:24px 32px 4px;">
@@ -685,7 +700,7 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
     <tr><td style="padding:26px 32px 0;">
       ${primaryCta(d.ctaShowing || "Schedule a Showing", `mailto:${p(d.agentEmail || "")}?subject=${encodeURIComponent("Private showing — " + d.address)}`)}
       <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin-top:10px;"><tr>
-        <td width="50%" style="padding-right:6px;">${ghost(d.ctaFinancials || "Request Financials", `mailto:${p(d.agentEmail || "")}?subject=${encodeURIComponent("Financials — " + d.address)}`)}</td>
+        <td width="50%" style="padding-right:6px;">${ghost(d.ctaFinancials || (office ? "Request Details" : "Request Financials"), `mailto:${p(d.agentEmail || "")}?subject=${encodeURIComponent((office ? "Property details — " : "Financials — ") + d.address)}`)}</td>
         <td width="50%" style="padding-left:6px;">${ghost(d.ctaViewListing || "View the Listing", d.detailUrl)}</td>
       </tr></table>
     </td></tr>
@@ -696,16 +711,29 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
         <td width="3" style="background-color:${gold};"></td>
         <td style="padding:12px 16px;background-color:${soft};">
           <p style="font-size:11px;color:${muted};line-height:1.6;margin:0;font-family:${sans};">
-            Full financials available on request. Informational purposes only — not tax, legal, or investment advice.
+            ${purpose === "investor" ? `Full financials available on request. Informational purposes only — not tax, legal, or investment advice.
             Financial figures are illustrative estimates based on figures provided and must be independently verified,
             unlevered. Whether this property qualifies as a
             like-kind replacement property, and all 1031 identification and closing deadlines, must be confirmed by the
-            buyer's own attorney, tax adviser, and qualified intermediary. Nothing herein guarantees eligibility, income, or return.
+            buyer's own attorney, tax adviser, and qualified intermediary. Nothing herein guarantees eligibility, income, or return.` : "Property information is subject to independent verification. Contact the brokerage for current details and availability."}
           </p>
           ${d.disclaimerRequired ? `<p style="font-size:11px;color:${muted};line-height:1.6;margin:8px 0 0;font-family:${sans};">Listing data provided by the Real Estate Board of New York (REBNY) Residential Listing Service.</p>` : ""}
         </td>
       </tr></table>
     </td></tr>
+
+  `;
+  }
+
+  const body = `
+    <!-- Header: company name + instant "what is this" label -->
+    <tr><td align="center" style="padding:26px 32px 18px;border-bottom:2px solid ${gold};">
+      <img src="${logo}" alt="Mallan Real Estate" height="34" style="height:34px;width:auto;display:block;margin:0 auto 9px;">
+      <p style="margin:0;font-size:17px;letter-spacing:4px;font-weight:700;color:${ink};font-family:${serif};">MALLAN REAL ESTATE</p>
+      <p style="margin:10px 0 0;font-size:15px;letter-spacing:2px;text-transform:uppercase;color:${gold};font-weight:700;font-family:${sans};">${p(campaignTitle[purpose])}</p>
+    </td></tr>
+
+    ${listings.map(renderListing).join("")}
 
     <!-- Agent contact card -->
     <tr><td style="padding:26px 32px 0;">
