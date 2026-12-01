@@ -4,12 +4,29 @@ import prisma from "@/lib/prisma";
 import { requireAgentOrBroker, isAuthError, logAuditEvent } from "@/lib/auth";
 import { assertWriteAllowed } from "@/lib/auth/readonly-guard";
 import { safeJson } from "@/lib/api/safe-json";
+import { campaignSubmissionReport } from "@/lib/email/campaign-performance";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAgentOrBroker(req);
   if (isAuthError(auth)) return auth;
 
   const url = new URL(req.url);
+  if (url.searchParams.get("performance") === "1") {
+    // Existing completion evidence only; do not expose recipients or raw audit data.
+    const since = new Date(Date.now() - 30 * 86400_000);
+    const rows = await prisma.auditEvent.findMany({
+      where: {
+        action: "email:campaign_completed",
+        entity_type: "listing",
+        created_at: { gte: since },
+        ...(auth.role !== "BROKER" ? { user_id: auth.userId } : {}),
+      },
+      select: { id: true, entity_id: true, created_at: true, changes: true },
+      orderBy: [{ created_at: "desc" }, { id: "desc" }],
+      take: 50,
+    });
+    return NextResponse.json({ performance: campaignSubmissionReport(rows), scope: "latest_50_completed_runs_in_30_days" });
+  }
   const crmType = url.searchParams.get("crm_type"); // "sales" | "rentals"
   const limit = Math.min(Number(url.searchParams.get("limit") || "100"), 200);
 

@@ -49,6 +49,13 @@
     if (profile) { for (var k in profile) if (Object.prototype.hasOwnProperty.call(profile, k)) fields[k] = profile[k]; }
     return {
       listingId: listingId,
+      purpose: '',
+      secondaryId: '',
+      secondaryIntro: '',
+      secondaryRent: '',
+      secondaryMaintenance: '',
+      secondaryLease: '',
+      performance: null,
       step: 1,
       fields: fields,
       previewHtml: '',
@@ -113,7 +120,7 @@
         '<div class="flex items-center justify-between px-5 py-3 border-b bg-gray-50">' +
           '<div class="flex items-center gap-2">' +
             '<i class="fas fa-paper-plane text-amber-600"></i>' +
-            '<h2 class="font-bold text-sm">Eblast Investors — <span class="text-gray-500">' + esc(state.listingId) + '</span></h2>' +
+            '<h2 class="font-bold text-sm">Listing Eblast — <span class="text-gray-500">' + esc(state.listingId) + '</span></h2>' +
           '</div>' +
           '<button onclick="closeListingCampaign()" class="text-gray-400 hover:text-gray-700"><i class="fas fa-times"></i></button>' +
         '</div>' +
@@ -165,6 +172,21 @@
     return errorBanner() +
       '<div class="grid grid-cols-2 gap-4">' +
         '<div class="space-y-2">' +
+          '<label class="block text-[11px] font-semibold text-gray-600">Campaign format</label>' +
+          '<select id="lcPurpose" onchange="window._lcPurposeChanged()" class="w-full border rounded px-2 py-1 text-xs">' +
+            [['','Existing listing campaign'],['un','United Nations (two listings; office first)'],['medical','Medical office'],['investor','1031 exchange'],['rebny','REBNY agents (two listings)']].map(function (opt) {
+              return '<option value="' + esc(opt[0]) + '"' + (state.purpose === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
+            }).join('') + '</select>' +
+          ((state.purpose === 'un' || state.purpose === 'rebny') ?
+            '<label class="block text-[11px] font-semibold text-gray-600">Second canonical listing ID</label>' +
+            '<input id="lcSecondary" value="' + esc(state.secondaryId) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="SL-…">' +
+            '<label class="block text-[11px] font-semibold text-gray-600">Second listing introduction</label>' +
+            '<textarea id="lcSecondaryIntro" rows="2" class="w-full border rounded px-2 py-1 text-xs">' + esc(state.secondaryIntro) + '</textarea>' +
+            '<label class="block text-[11px] font-semibold text-gray-600">Second listing verified rent / maintenance / lease</label>' +
+            '<div class="grid grid-cols-3 gap-1"><input id="lcSecondaryRent" value="' + esc(state.secondaryRent) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="Rent">' +
+            '<input id="lcSecondaryMaintenance" value="' + esc(state.secondaryMaintenance) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="Maintenance">' +
+            '<input id="lcSecondaryLease" value="' + esc(state.secondaryLease) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="Lease ends"></div>' : '') +
+          (state.purpose ? '<p class="text-xs text-amber-700">Preview only: dedicated marketing delivery is not enabled. Verify facts and media before approval.</p>' : '') +
           field('Subject', 'subject', 'Investment Opportunity — …') +
           field('Headline', 'headline', 'Tenant-Occupied Manhattan Investment Opportunity') +
           field('Intro', 'intro', 'A rare chance to acquire an income-producing residence…', 'textarea') +
@@ -186,12 +208,45 @@
         '</div>' +
       '</div>' +
       '<div class="flex justify-end mt-4 pt-3 border-t">' +
-        '<button onclick="window._lcGoRecipients()" ' + (state.previewHtml ? '' : 'disabled') +
+        '<button onclick="window._lcPerformance()" class="mr-auto px-3 py-2 bg-gray-100 rounded text-xs">Recent campaign submission report</button>' +
+        '<button onclick="window._lcGoRecipients()" ' + (state.previewHtml && !state.purpose ? '' : 'disabled') +
           ' class="px-4 py-2 bg-amber-600 text-white rounded text-xs font-semibold disabled:opacity-40">Next: Recipients <i class="fas fa-arrow-right ml-1"></i></button>' +
-      '</div>';
+      '</div>' + renderPerformance();
   }
 
+  function renderPerformance() {
+    if (!state.performance) return '';
+    return '<div class="mt-3 border rounded p-3 text-xs"><b>Recorded completions — last 30 days, up to 50 runs</b>' +
+      '<p class="text-gray-600">Submitted is not delivered. Test and dry runs are separate. Interrupted runs and unmeasured delivery/engagement are not included.</p>' +
+      (state.performance.length ? '<table class="w-full text-left mt-2"><thead><tr><th>Listing</th><th>Mode</th><th>Submitted</th><th>Failed</th><th>Skipped</th></tr></thead><tbody>' +
+        state.performance.map(function (r) {
+          return '<tr><td>' + esc(r.listing_id) + '</td><td>' + esc(r.mode) + '</td><td>' + esc(r.submitted) + '</td><td>' + esc(r.failed) + '</td><td>' + esc(r.skipped) + '</td></tr>';
+        }).join('') + '</tbody></table>' : '<p>No recorded completions in this window.</p>') + '</div>';
+  }
+
+  window._lcPerformance = function () {
+    collectFields();
+    var current = state;
+    fetch('/api/crm/campaigns?performance=1', { credentials: 'include' }).then(readResponse).then(function (data) {
+      if (state !== current) return;
+      state.performance = data.performance || []; render();
+    }).catch(function (e) { if (state !== current) return; state.error = e.message; render(); });
+  };
+
+  window._lcPurposeChanged = function () {
+    collectFields();
+    state.purpose = document.getElementById('lcPurpose').value;
+    state.previewHtml = ''; state.listingSummary = null; state.error = '';
+    // Never carry the listing-specific 1031 wording into a different audience.
+    Object.keys(state.fields).forEach(function (k) { state.fields[k] = ''; });
+    state.secondaryId = ''; state.secondaryIntro = ''; state.secondaryRent = ''; state.secondaryMaintenance = ''; state.secondaryLease = '';
+    render();
+  };
+
   function collectFields() {
+    [['lcSecondary','secondaryId'],['lcSecondaryIntro','secondaryIntro'],['lcSecondaryRent','secondaryRent'],['lcSecondaryMaintenance','secondaryMaintenance'],['lcSecondaryLease','secondaryLease']].forEach(function (pair) {
+      var el = document.getElementById(pair[0]); if (el) state[pair[1]] = el.value;
+    });
     Object.keys(state.fields).forEach(function (k) {
       var elm = document.getElementById('lc_' + k);
       if (elm) state.fields[k] = elm.value;
@@ -204,6 +259,9 @@
     return {
       listing_id: state.listingId,
       mode: mode,
+      ...(state.purpose ? { campaign_purpose: state.purpose,
+        secondary_listing_id: state.secondaryId || undefined,
+        secondary: { intro: state.secondaryIntro, currentRent: state.secondaryRent, maintenance: state.secondaryMaintenance, leaseExpiration: state.secondaryLease } } : {}),
       subject: f.subject || undefined,
       headline: f.headline || undefined,
       intro: f.intro || undefined,
@@ -221,17 +279,23 @@
   function loadPreview() {
     if (state.step === 1) collectFields();
     state.error = '';
-    postJson('/api/crm/listing-campaigns', bodyFromFields('preview')).then(function (data) {
+    var current = state;
+    var request = bodyFromFields('preview');
+    var previewId = (state.previewId || 0) + 1;
+    state.previewId = previewId;
+    postJson('/api/crm/listing-campaigns', request).then(function (data) {
+      if (state !== current || state.previewId !== previewId || (state.purpose || undefined) !== request.campaign_purpose) return;
       state.previewHtml = data.html || '';
       state.listingSummary = data.listing || null;
       render();
     }).catch(function (e) {
+      if (state !== current || state.previewId !== previewId || (state.purpose || undefined) !== request.campaign_purpose) return;
       state.error = e.message; state.previewHtml = ''; render();
     });
   }
   window._lcUpdatePreview = loadPreview;
 
-  window._lcGoRecipients = function () { collectFields(); state.step = 2; state.error = ''; render(); };
+  window._lcGoRecipients = function () { if (state.purpose) return; collectFields(); state.step = 2; state.error = ''; render(); };
 
   // ─── Step 2: recipients upload + review ───────────────────────────────────
   function renderRecipients() {
@@ -305,7 +369,7 @@
   }
 
   window._lcSend = function (mode) {
-    if (state.busy) return;
+    if (state.busy || state.purpose) return;
     var body = bodyFromFields(mode);
     body.recipients = state.recipients;
     if (mode === 'test') {

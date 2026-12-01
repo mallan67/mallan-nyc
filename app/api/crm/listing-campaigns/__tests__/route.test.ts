@@ -328,3 +328,30 @@ describe('SL-0004 listing profile — approved #2G copy renders end-to-end', () 
     facts.forEach((f) => expect(htmlSent).toContain(f));
   });
 });
+
+describe('audience-specific preview safety', () => {
+  it('checks both listing gates before rendering a combined draft', async () => {
+    mockFindUnique.mockResolvedValueOnce({...baseRow}).mockResolvedValueOnce({...baseRow, listing_id: 'SL-other', owner_opt_out:true});
+    const res = await POST(post({listing_id:'SL-0004',secondary_listing_id:'SL-other',campaign_purpose:'un',mode:'preview'}));
+    expect(res.status).toBe(422);
+    expect(mockFindUnique).toHaveBeenCalledTimes(2);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(mockAuditCreate).not.toHaveBeenCalled();
+  });
+  it('rejects duplicate selection and does not deliver', async () => {
+    const res = await POST(post({listing_id:'SL-0004',secondary_listing_id:'SL-0004',campaign_purpose:'rebny',mode:'preview'}));
+    expect(res.status).toBe(400); expect(mockFindUnique).not.toHaveBeenCalled(); expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+  it.each(['test','live','dry_run'])('does not dispatch advanced mode %s even with live flag', async mode => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED='true';
+    const res=await POST(post({listing_id:'SL-0004',campaign_purpose:'medical',mode}));
+    expect(res.status).toBe(409); expect(mockSendEmail).not.toHaveBeenCalled(); expect(mockAuditCreate).not.toHaveBeenCalled();
+  });
+  it('scans each independent card and returns a preview-only document', async () => {
+    const res=await POST(post({listing_id:'SL-0004',secondary_listing_id:'SL-other',campaign_purpose:'rebny',mode:'preview',intro:'first copy',secondary:{intro:'second copy'}}));
+    expect(res.status).toBe(200);
+    const json=await res.json();
+    expect(json.preview_only).toBe(true); expect(json.html).toContain('first copy'); expect(json.html).toContain('second copy');
+    expect(mockFhScan).toHaveBeenCalledTimes(2); expect(mockSendEmail).not.toHaveBeenCalled(); expect(mockAuditCreate).not.toHaveBeenCalled();
+  });
+});

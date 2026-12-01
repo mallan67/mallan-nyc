@@ -39,7 +39,7 @@ import { scanRecordForFairHousing } from "@/lib/compliance/rls-enforcement";
 import { evaluateCampaignDistributionGate } from "@/lib/compliance/campaign-distribution-gate";
 import { dbListingToPublicDTO, type DbListing } from "@/lib/idx/db-to-public-dto";
 import { listingAttribution } from "@/lib/idx/public-attribution";
-import { investorListingEmail, type InvestorListingEmailData } from "@/lib/email/templates";
+import { investorListingEmail, listingCampaignEmail, type ListingCampaignPurpose, type InvestorListingEmailData } from "@/lib/email/templates";
 import { computeInvestmentMetrics, parseMoney } from "@/lib/email/investment-metrics";
 import { sendEmail } from "@/lib/email/sendgrid";
 import { escapeHtml } from "@/lib/sanitize";
@@ -179,13 +179,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `mode must be one of ${MODES.join(", ")}` }, { status: 400 });
   }
 
+  // New campaign formats are preparation-only pending dedicated transport and
+  // recipient controls. They must never fall back to the shared SMTP path.
+  const purpose = body.campaign_purpose;
+  const advanced = purpose !== undefined;
+  if (advanced && (typeof purpose !== "string" || !["investor", "un", "medical", "rebny"].includes(purpose))) {
+    return NextResponse.json({ error: "Invalid campaign purpose" }, { status: 400 });
+  }
+  if (advanced && mode !== "preview") {
+    return NextResponse.json({ error: "Audience-specific campaigns are preview-only pending dedicated transport approval." }, { status: 409 });
+  }
+  const combined = purpose === "un" || purpose === "rebny";
+  const secondId = typeof body.secondary_listing_id === "string" ? body.secondary_listing_id.trim() : "";
+  if (advanced && ((combined && (!secondId || secondId === listing_id)) || (!combined && secondId))) {
+    return NextResponse.json({ error: "Select two different listings for a combined campaign, or one for an individual campaign." }, { status: 400 });
+  }
+
+  async function hydrate(listing_id: string, body: Record<string, unknown>) {
   // ── Hydrate the listing through the public DTO ──────────────────────────────
   const row = await prisma.listing.findUnique({
     where: { listing_id },
     select: LISTING_SELECT,
   });
   if (!row) {
-    return NextResponse.json({ error: "Listing not found" }, { status: 404 });
+    return { ok: false as const, response: NextResponse.json({ error: "Listing not found" }, { status: 404 }) };
   }
 
   // Prisma returns BigInt PKs; the DTO wants a string id. The listing's attribution below comes from where the listing comes from (the listing id and rls_eligible), as does the DTO's own
@@ -216,13 +233,13 @@ export async function POST(req: NextRequest) {
     status: row.status,
   });
   if (gateBlocks.length > 0) {
-    return NextResponse.json(
+    return { ok: false as const, response: NextResponse.json(
       {
         error: "This listing is not eligible for distribution per REBNY RLS rules.",
         gate_blocks: gateBlocks,
       },
       { status: 422 },
-    );
+    ) };
   }
 
   // ── Fair Housing scan on agent-composed free text ───────────────────────────
@@ -239,13 +256,13 @@ export async function POST(req: NextRequest) {
   }
   const fhViolations = scanRecordForFairHousing(fhRecord);
   if (fhViolations.length > 0) {
-    return NextResponse.json(
+    return { ok: false as const, response: NextResponse.json(
       {
         error: "This campaign was blocked by the Fair Housing scanner. Please revise the text.",
         fair_housing_violations: fhViolations.map((v) => ({ field: v.field, severity: v.severity })),
       },
       { status: 422 },
-    );
+    ) };
   }
 
   // ── Compute investment metrics + resolve the floor plan ─────────────────────
@@ -314,6 +331,31 @@ export async function POST(req: NextRequest) {
     agentEmail,
     officeAddress: "400 East 90th Street, Suite 17C, New York, NY 10128",
   };
+    return { ok: true as const, emailData, subject, photoUrls };
+  }
+
+  const first = await hydrate(listing_id, body);
+  if (!first.ok) return first.response;
+  const { emailData, subject, photoUrls } = first;
+  if (advanced) {
+    const listings = [emailData];
+    if (combined) {
+      const secondary = body.secondary && typeof body.secondary === "object" && !Array.isArray(body.secondary)
+        ? body.secondary as Record<string, unknown> : {};
+      const second = await hydrate(secondId, { ...secondary, subject });
+      if (!second.ok) return second.response;
+      listings.push(second.emailData);
+    }
+    return NextResponse.json({
+      mode: "preview",
+      campaign_purpose: purpose,
+      preview_only: true,
+      listing_ids: combined ? [listing_id, secondId] : [listing_id],
+      subject,
+      html: listingCampaignEmail(listings, purpose as ListingCampaignPurpose),
+      listing: { address: emailData.address, price: emailData.price, url: emailData.detailUrl, photoCount: photoUrls.length },
+    });
+  }
   const html = investorListingEmail(emailData);
 
   // ── Recipients: normalize + dedup + suppression filter (defense-in-depth) ────
