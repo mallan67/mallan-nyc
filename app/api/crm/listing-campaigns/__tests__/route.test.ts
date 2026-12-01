@@ -7,6 +7,9 @@ const mockFindUnique = jest.fn<Promise<unknown>, [unknown]>();
 const mockLeadFindMany = jest.fn<Promise<{ email: string }[]>, [unknown]>().mockResolvedValue([]);
 const mockAuditCreate = jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(undefined);
 const mockSendEmail = jest.fn();
+const mockMarketingTest = jest.fn();
+const mockMarketingReady = jest.fn(() => false);
+jest.mock('@/lib/email/marketing-graph', () => ({ sendMarketingTest: (...args: unknown[]) => mockMarketingTest(...args), marketingTestReady: () => mockMarketingReady() }));
 const mockFhScan = jest.fn<{ field: string; severity: string }[], [unknown]>(() => []);
 
 jest.mock('@/lib/prisma', () => ({
@@ -20,7 +23,7 @@ jest.mock('@/lib/prisma', () => ({
 }));
 jest.mock('@/lib/auth', () => ({
   __esModule: true,
-  requireAgentOrBroker: async () => ({ userId: 1, userType: 'broker' }),
+  requireAgentOrBroker: async () => ({ userId: 1, userType: 'broker', role: 'BROKER' }),
   isAuthError: () => false,
 }));
 jest.mock('@/lib/auth/readonly-guard', () => ({ __esModule: true, assertWriteAllowed: () => null }));
@@ -107,6 +110,9 @@ beforeEach(() => {
   mockLeadFindMany.mockReset().mockResolvedValue([]);
   mockAuditCreate.mockClear();
   mockFhScan.mockReset().mockReturnValue([]);
+  mockMarketingReady.mockReset().mockReturnValue(false);
+  mockMarketingTest.mockReset();
+  delete process.env.MALLAN_MARKETING_TEST_RECIPIENT;
   mockSendEmail.mockReset().mockImplementation(async (_to, _s, _h, _u, opts) =>
     opts?.dryRun ? { success: true, _dryRun: true } : { success: true },
   );
@@ -266,13 +272,13 @@ describe('live send is fail-closed', () => {
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
 
-  it('rejects a confirmedCount mismatch even when enabled', async () => {
+  it('does not release live sending even when the old enable flag is set', async () => {
     process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
     const res = await POST(post({
       listing_id: 'SL-0004', mode: 'live', confirmedCount: 99,
       recipients: [{ email: 'a@x.com', name: 'A' }, { email: 'b@x.com', name: 'B' }],
     }));
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(403);
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
 });
@@ -342,10 +348,33 @@ describe('audience-specific preview safety', () => {
     const res = await POST(post({listing_id:'SL-0004',secondary_listing_id:'SL-0004',campaign_purpose:'rebny',mode:'preview'}));
     expect(res.status).toBe(400); expect(mockFindUnique).not.toHaveBeenCalled(); expect(mockSendEmail).not.toHaveBeenCalled();
   });
-  it.each(['test','live','dry_run'])('does not dispatch advanced mode %s even with live flag', async mode => {
+  it.each([['test',409],['live',403]])('does not dispatch advanced mode %s before approval', async (mode, status) => {
     process.env.CAMPAIGN_LIVE_SEND_ENABLED='true';
     const res=await POST(post({listing_id:'SL-0004',campaign_purpose:'medical',mode}));
-    expect(res.status).toBe(409); expect(mockSendEmail).not.toHaveBeenCalled(); expect(mockAuditCreate).not.toHaveBeenCalled();
+    expect(res.status).toBe(status); expect(mockSendEmail).not.toHaveBeenCalled(); expect(mockAuditCreate).not.toHaveBeenCalled();
+  });
+  it('preflights an advanced recipient list without invoking any transport', async () => {
+    const res=await POST(post({listing_id:'SL-0004',campaign_purpose:'investor',mode:'dry_run',recipients:[{email:'a@x.com'}]}));
+    expect(res.status).toBe(200);
+    expect((await res.json()).review_only).toBe(true);
+    expect(mockSendEmail).not.toHaveBeenCalled(); expect(mockMarketingTest).not.toHaveBeenCalled(); expect(mockAuditCreate).not.toHaveBeenCalled();
+  });
+  it('only tests to the server-authorized broker, ignoring browser recipients', async () => {
+    mockMarketingReady.mockReturnValue(true);
+    process.env.MALLAN_MARKETING_TEST_RECIPIENT='maya@mallan.nyc';
+    mockMarketingTest.mockResolvedValue({status:'accepted'});
+    const res=await POST(post({listing_id:'SL-0004',campaign_purpose:'investor',mode:'test',recipients:[{email:'other@x.com'}],testAllowlist:['other@x.com']}));
+    expect(res.status).toBe(200);
+    expect(mockMarketingTest).toHaveBeenCalledTimes(1);
+    expect(mockMarketingTest.mock.calls[0][0]).toMatchObject({authenticatedBrokerEmail:'maya@mallan.nyc'});
+    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect((await res.json()).result).toEqual({sent:1,failed:0,skipped:0,unknown:0});
+  });
+  it('rejects a mismatched broker test recipient before an audit or network call', async () => {
+    mockMarketingReady.mockReturnValue(true);
+    process.env.MALLAN_MARKETING_TEST_RECIPIENT='other@x.com';
+    const res=await POST(post({listing_id:'SL-0004',campaign_purpose:'investor',mode:'test'}));
+    expect(res.status).toBe(403); expect(mockMarketingTest).not.toHaveBeenCalled(); expect(mockAuditCreate).not.toHaveBeenCalled();
   });
   it('scans each independent card and returns a preview-only document', async () => {
     const res=await POST(post({listing_id:'SL-0004',secondary_listing_id:'SL-other',campaign_purpose:'rebny',mode:'preview',intro:'first copy',secondary:{intro:'second copy'}}));

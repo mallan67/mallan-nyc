@@ -56,6 +56,8 @@
       secondaryMaintenance: '',
       secondaryLease: '',
       performance: null,
+      testAvailable: false,
+      testResult: null,
       step: 1,
       fields: fields,
       previewHtml: '',
@@ -186,7 +188,7 @@
             '<div class="grid grid-cols-3 gap-1"><input id="lcSecondaryRent" value="' + esc(state.secondaryRent) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="Rent">' +
             '<input id="lcSecondaryMaintenance" value="' + esc(state.secondaryMaintenance) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="Maintenance">' +
             '<input id="lcSecondaryLease" value="' + esc(state.secondaryLease) + '" class="w-full border rounded px-2 py-1 text-xs" placeholder="Lease ends"></div>' : '') +
-          (state.purpose ? '<p class="text-xs text-amber-700">Preview only: dedicated marketing delivery is not enabled. Verify facts and media before approval.</p>' : '') +
+          (state.purpose ? '<p class="text-xs text-amber-700">Live distribution held. Review facts, media and recipients; broker-only test available when configured.</p>' : '') +
           field('Subject', 'subject', 'Investment Opportunity — …') +
           field('Headline', 'headline', 'Tenant-Occupied Manhattan Investment Opportunity') +
           field('Intro', 'intro', 'A rare chance to acquire an income-producing residence…', 'textarea') +
@@ -204,12 +206,14 @@
         '<div class="space-y-2">' +
           '<div class="text-[11px] font-semibold text-gray-600">Live preview' +
             (s ? ' — <span class="text-gray-400">' + esc(s.address) + ' · ' + esc(s.price) + ' · ' + s.photoCount + ' photos</span>' : '') + '</div>' +
-          '<iframe title="preview" class="w-full border rounded bg-white" style="height:420px" srcdoc="' + esc(state.previewHtml) + '"></iframe>' +
+          '<iframe title="preview" sandbox="" class="w-full border rounded bg-white" style="height:420px" srcdoc="' + esc(state.previewHtml) + '"></iframe>' +
+          (state.testAvailable ? '<button onclick="window._lcSendMarketingTest()" class="px-3 py-2 bg-gray-800 text-white rounded text-xs">Send test to authorized broker mailbox</button>' : '') +
+          (state.testResult ? '<p class="text-xs text-gray-600">Test: ' + esc(state.testResult) + '. Check inbox and message trace; accepted is not delivered.</p>' : '') +
         '</div>' +
       '</div>' +
       '<div class="flex justify-end mt-4 pt-3 border-t">' +
         '<button onclick="window._lcPerformance()" class="mr-auto px-3 py-2 bg-gray-100 rounded text-xs">Recent campaign submission report</button>' +
-        '<button onclick="window._lcGoRecipients()" ' + (state.previewHtml && !state.purpose ? '' : 'disabled') +
+        '<button onclick="window._lcGoRecipients()" ' + (state.previewHtml ? '' : 'disabled') +
           ' class="px-4 py-2 bg-amber-600 text-white rounded text-xs font-semibold disabled:opacity-40">Next: Recipients <i class="fas fa-arrow-right ml-1"></i></button>' +
       '</div>' + renderPerformance();
   }
@@ -218,9 +222,9 @@
     if (!state.performance) return '';
     return '<div class="mt-3 border rounded p-3 text-xs"><b>Recorded completions — last 30 days, up to 50 runs</b>' +
       '<p class="text-gray-600">Submitted is not delivered. Test and dry runs are separate. Interrupted runs and unmeasured delivery/engagement are not included.</p>' +
-      (state.performance.length ? '<table class="w-full text-left mt-2"><thead><tr><th>Listing</th><th>Mode</th><th>Submitted</th><th>Failed</th><th>Skipped</th></tr></thead><tbody>' +
+      (state.performance.length ? '<table class="w-full text-left mt-2"><thead><tr><th>Listing</th><th>Mode</th><th>Submitted</th><th>Failed</th><th>Skipped</th><th>Unknown</th></tr></thead><tbody>' +
         state.performance.map(function (r) {
-          return '<tr><td>' + esc(r.listing_id) + '</td><td>' + esc(r.mode) + '</td><td>' + esc(r.submitted) + '</td><td>' + esc(r.failed) + '</td><td>' + esc(r.skipped) + '</td></tr>';
+          return '<tr><td>' + esc(r.listing_id) + '</td><td>' + esc(r.mode) + '</td><td>' + esc(r.submitted) + '</td><td>' + esc(r.failed) + '</td><td>' + esc(r.skipped) + '</td><td>' + esc(r.unknown) + '</td></tr>';
         }).join('') + '</tbody></table>' : '<p>No recorded completions in this window.</p>') + '</div>';
   }
 
@@ -236,7 +240,7 @@
   window._lcPurposeChanged = function () {
     collectFields();
     state.purpose = document.getElementById('lcPurpose').value;
-    state.previewHtml = ''; state.listingSummary = null; state.error = '';
+    state.previewHtml = ''; state.listingSummary = null; state.error = ''; state.testAvailable = false; state.testResult = null; state.counts = null; state.recipients = []; state.sendResult = null;
     // Never carry the listing-specific 1031 wording into a different audience.
     Object.keys(state.fields).forEach(function (k) { state.fields[k] = ''; });
     state.secondaryId = ''; state.secondaryIntro = ''; state.secondaryRent = ''; state.secondaryMaintenance = ''; state.secondaryLease = '';
@@ -285,7 +289,7 @@
     state.previewId = previewId;
     postJson('/api/crm/listing-campaigns', request).then(function (data) {
       if (state !== current || state.previewId !== previewId || (state.purpose || undefined) !== request.campaign_purpose) return;
-      state.previewHtml = data.html || '';
+      state.previewHtml = data.html || ''; state.testAvailable = data.test_available === true;
       state.listingSummary = data.listing || null;
       render();
     }).catch(function (e) {
@@ -295,7 +299,22 @@
   }
   window._lcUpdatePreview = loadPreview;
 
-  window._lcGoRecipients = function () { if (state.purpose) return; collectFields(); state.step = 2; state.error = ''; render(); };
+  window._lcSendMarketingTest = function () {
+    if (!state || !state.testAvailable || state.busy) return;
+    collectFields();
+    if (!confirm('Send one test to the authorized broker mailbox?')) return;
+    var current = state;
+    state.busy = true; state.error = '';
+    postJson('/api/crm/listing-campaigns', bodyFromFields('test')).then(function (data) {
+      if (state !== current) return;
+      state.busy = false; state.testResult = data.outcome || 'unknown'; render();
+    }).catch(function (e) {
+      if (state !== current) return;
+      state.busy = false; state.error = e.message; render();
+    });
+  };
+
+  window._lcGoRecipients = function () { collectFields(); state.step = 2; state.error = ''; render(); };
 
   // ─── Step 2: recipients upload + review ───────────────────────────────────
   function renderRecipients() {
@@ -348,20 +367,15 @@
     var r = state.sendResult;
     return errorBanner() +
       '<div class="px-4 py-3 rounded bg-amber-50 border border-amber-200 text-sm mb-3">' +
-        'This campaign will be sent to <b class="text-lg text-amber-700">' + Number(c.deliverable) + '</b> deliverable recipient(s) ' +
+        'Review contains <b class="text-lg text-amber-700">' + Number(c.deliverable) + '</b> candidate recipient(s) (not approval to send) ' +
         'for listing <b>' + esc(state.listingId) + '</b>.</div>' +
       (r ? '<div class="px-4 py-3 rounded bg-gray-50 border text-xs mb-3">' +
             '<b>Result (' + esc(r.mode) + '):</b> sent ' + r.result.sent + ' · failed ' + r.result.failed + ' · skipped ' + r.result.skipped +
             (r.campaign_id ? '<div class="text-gray-400 mt-1">campaign_id: ' + esc(r.campaign_id) + '</div>' : '') + '</div>' : '') +
       '<div class="flex flex-wrap gap-2 items-center">' +
         '<button onclick="window._lcSend(\'dry_run\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"><i class="fas fa-vial mr-1"></i>Dry run (no delivery)</button>' +
-        '<div class="flex items-center gap-1">' +
-          '<input id="lcTestList" class="border rounded px-2 py-1 text-xs" placeholder="test@ (comma-separated)">' +
-          '<button onclick="window._lcSend(\'test\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"><i class="fas fa-flask mr-1"></i>Send test</button>' +
-        '</div>' +
-        '<button onclick="window._lcSend(\'live\')" class="px-3 py-2 bg-red-600 text-white rounded text-xs"><i class="fas fa-paper-plane mr-1"></i>Send live</button>' +
       '</div>' +
-      '<div class="text-[11px] text-gray-400 mt-2">Live sending is disabled until an administrator enables it (CAMPAIGN_LIVE_SEND_ENABLED). Use Dry run / Send test meanwhile.</div>' +
+      '<div class="text-[11px] text-gray-400 mt-2">Live sending is held pending recipient approval and durable dispatch. Use the compose screen for a controlled marketing test.</div>' +
       '<div class="flex justify-between mt-4 pt-3 border-t">' +
         '<button onclick="window._lcBack(2)" class="px-3 py-2 bg-gray-100 rounded text-xs"><i class="fas fa-arrow-left mr-1"></i>Back</button>' +
         '<button onclick="closeListingCampaign()" class="px-3 py-2 bg-gray-100 rounded text-xs">Done</button>' +
@@ -369,17 +383,9 @@
   }
 
   window._lcSend = function (mode) {
-    if (state.busy || state.purpose) return;
+    if (state.busy || mode !== 'dry_run') return;
     var body = bodyFromFields(mode);
     body.recipients = state.recipients;
-    if (mode === 'test') {
-      var listEl = document.getElementById('lcTestList');
-      body.testAllowlist = (listEl && listEl.value ? listEl.value : '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-    }
-    if (mode === 'live') {
-      body.confirmedCount = state.counts ? state.counts.deliverable : 0;
-      if (!confirm('Send LIVE to ' + body.confirmedCount + ' recipients? This cannot be undone.')) return;
-    }
     state.busy = true; state.error = '';
     postJson('/api/crm/listing-campaigns', body).then(function (data) {
       state.busy = false; state.sendResult = data;

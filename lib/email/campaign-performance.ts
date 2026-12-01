@@ -7,8 +7,9 @@ export function campaignSubmissionReport(rows: readonly Completion[]) {
     if (!row.changes || typeof row.changes !== "object" || Array.isArray(row.changes)) return [];
     const c = row.changes as Record<string, unknown>;
     const { campaign_id, mode, sent, failed, skipped, deliverable } = c;
+    const unknown = c.unknown === undefined ? 0 : c.unknown;
     if (typeof campaign_id !== "string" || !campaign_id || typeof mode !== "string" || !["live", "test", "dry_run"].includes(mode)) return [];
-    if (!count(sent) || !count(failed) || !count(skipped) || !count(deliverable) || sent + failed + skipped !== deliverable) return [];
+    if (!count(sent) || !count(failed) || !count(skipped) || !count(deliverable) || !count(unknown) || sent + failed + skipped + unknown !== deliverable) return [];
     if (mode === "dry_run" && sent !== 0) return [];
     return [{
       run_id: String(row.id),
@@ -20,6 +21,7 @@ export function campaignSubmissionReport(rows: readonly Completion[]) {
       submitted: sent,
       failed,
       skipped,
+      unknown,
       delivered: null,
       bounced: null,
       clicked: null,

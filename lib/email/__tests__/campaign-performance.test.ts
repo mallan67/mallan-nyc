@@ -5,7 +5,7 @@ describe("campaign completion evidence", () => {
   it("labels transport acceptance as submission and leaves unavailable measurements null", () => {
     expect(campaignSubmissionReport([record({...complete, private_email: "hidden@example.test"})])).toEqual([{
       run_id: "1", campaign_id: "run-example", listing_id: "SL-example", completed_at: "2026-11-30T12:00:00.000Z",
-      mode: "live", reviewed_recipients: 4, submitted: 2, failed: 1, skipped: 1,
+      mode: "live", reviewed_recipients: 4, submitted: 2, failed: 1, skipped: 1, unknown: 0,
       delivered: null, bounced: null, clicked: null, replied: null, inquiries: null
     }]);
   });

@@ -20,11 +20,8 @@
 //   • CAN-SPAM (commercial email) — the investor blast is commercial, so each
 //     recipient goes through `sendEmail`'s fail-closed suppression + signed
 //     one-click List-Unsubscribe header. TCPA/consent is NOT required for email.
-//   • No live delivery ships enabled: `live` mode is refused unless the
-//     CAMPAIGN_LIVE_SEND_ENABLED env flag is explicitly set (fail-closed staging,
-//     same pattern as LISTING_EVENTS_ENABLED). `preview`/`dry_run` never deliver.
-//
-// This route never imports contacts and — with the env flag unset — never sends.
+//   • Live delivery remains held. Controlled broker-only test sends use the
+//     independent marketing Graph transport; preview and dry_run never deliver.
 
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
@@ -42,6 +39,7 @@ import { listingAttribution } from "@/lib/idx/public-attribution";
 import { investorListingEmail, listingCampaignEmail, type ListingCampaignPurpose, type InvestorListingEmailData } from "@/lib/email/templates";
 import { computeInvestmentMetrics, parseMoney } from "@/lib/email/investment-metrics";
 import { sendEmail } from "@/lib/email/sendgrid";
+import { sendMarketingTest, marketingTestReady } from "@/lib/email/marketing-graph";
 import { escapeHtml } from "@/lib/sanitize";
 import {
   filterSuppressedRecipients,
@@ -179,15 +177,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `mode must be one of ${MODES.join(", ")}` }, { status: 400 });
   }
 
-  // New campaign formats are preparation-only pending dedicated transport and
-  // recipient controls. They must never fall back to the shared SMTP path.
+  // All listing eblasts require the independent marketing channel. Ordinary
+  // client correspondence uses other routes; do not fall back to brokerage SMTP.
   const purpose = body.campaign_purpose;
   const advanced = purpose !== undefined;
   if (advanced && (typeof purpose !== "string" || !["investor", "un", "medical", "rebny"].includes(purpose))) {
     return NextResponse.json({ error: "Invalid campaign purpose" }, { status: 400 });
   }
-  if (advanced && mode !== "preview") {
-    return NextResponse.json({ error: "Audience-specific campaigns are preview-only pending dedicated transport approval." }, { status: 409 });
+  if (mode === "live") {
+    return NextResponse.json({ error: "Live eblast dispatch is held pending approved recipient lists and durable scheduling. No messages sent." }, { status: 403 });
+  }
+  if (mode === "test" && (!advanced || auth.role !== "BROKER" || !marketingTestReady())) {
+    return NextResponse.json({ error: "Dedicated broker-only campaign testing is not enabled. No messages sent." }, { status: 409 });
   }
   const combined = purpose === "un" || purpose === "rebny";
   const secondId = typeof body.secondary_listing_id === "string" ? body.secondary_listing_id.trim() : "";
@@ -195,6 +196,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Select two different listings for a combined campaign, or one for an individual campaign." }, { status: 400 });
   }
 
+  const authenticatedUserId = auth.userId;
   async function hydrate(listing_id: string, body: Record<string, unknown>) {
   // ── Hydrate the listing through the public DTO ──────────────────────────────
   const row = await prisma.listing.findUnique({
@@ -283,7 +285,7 @@ export async function POST(req: NextRequest) {
   // Sender identity is derived from the AUTHENTICATED agent — never from spoofable
   // body fields — so recipients always see the agent who actually sent it.
   const agent = await prisma.agent.findUnique({
-    where: { id: auth.userId },
+    where: { id: authenticatedUserId },
     select: { first_name: true, last_name: true, email: true, phone: true, title: true, role: true },
   });
   const agentName = (agent ? `${agent.first_name || ""} ${agent.last_name || ""}`.trim() : "") || "Mallan Real Estate Inc.";
@@ -346,14 +348,64 @@ export async function POST(req: NextRequest) {
       if (!second.ok) return second.response;
       listings.push(second.emailData);
     }
-    return NextResponse.json({
+    const listingIds = combined ? [listing_id, secondId] : [listing_id];
+    const render = (unsubscribeUrl?: string) => listingCampaignEmail(
+      listings.map(data => ({ ...data, ...(unsubscribeUrl ? { unsubscribeUrl } : {}) })),
+      purpose as ListingCampaignPurpose,
+    );
+    if (mode === "test") {
+      // The recipient is the server-configured broker mailbox, never supplied
+      // by the browser or derived from the imported audience.
+      const campaign_id = randomUUID();
+      const testRecipient = process.env.MALLAN_MARKETING_TEST_RECIPIENT?.trim().toLowerCase();
+      if (!testRecipient || emailData.agentEmail?.trim().toLowerCase() !== testRecipient) {
+        return NextResponse.json({ error: "Authenticated broker does not match the authorized test recipient." }, { status: 403 });
+      }
+      await prisma.auditEvent.create({ data: {
+        action: "email:campaign_started", entity_type: "listing", entity_id: listing_id,
+        user_type: auth.userType, user_id: auth.userId,
+        changes: { campaign_id, mode, campaign_purpose: purpose, listing_ids: listingIds, transport: "marketing_graph" } as Prisma.InputJsonValue,
+      } });
+      const outcome = await sendMarketingTest({
+        authenticatedBrokerEmail: emailData.agentEmail || "",
+        subject: "[TEST] " + subject,
+        render,
+        requestId: campaign_id,
+      });
+      const sent = outcome.status === "accepted" ? 1 : 0;
+      const unknown = outcome.status === "unknown" ? 1 : 0;
+      const skipped = outcome.status === "suppressed" ? 1 : 0;
+      const failed = 1 - sent - unknown - skipped;
+      try {
+        await prisma.auditEvent.create({ data: {
+          action: "email:campaign_completed", entity_type: "listing", entity_id: listing_id,
+          user_type: auth.userType, user_id: auth.userId,
+          changes: { campaign_id, mode, campaign_purpose: purpose, listing_ids: listingIds, transport: "marketing_graph", sent, failed, skipped, unknown, deliverable: 1, provider_status: outcome.status } as Prisma.InputJsonValue,
+        } });
+      } catch {
+        return NextResponse.json({ error: "Test completion could not be recorded. Check Sent Items and message trace before retrying.", campaign_id, outcome: outcome.status }, { status: 503 });
+      }
+      return NextResponse.json({ campaign_id, mode, outcome: outcome.status, result: { sent, failed, skipped, unknown }, listing_ids: listingIds });
+    }
+    if (mode === "preview") return NextResponse.json({
       mode: "preview",
       campaign_purpose: purpose,
       preview_only: true,
-      listing_ids: combined ? [listing_id, secondId] : [listing_id],
+      test_available: auth.role === "BROKER" && marketingTestReady() && emailData.agentEmail?.trim().toLowerCase() === process.env.MALLAN_MARKETING_TEST_RECIPIENT?.trim().toLowerCase(),
+      listing_ids: listingIds,
       subject,
-      html: listingCampaignEmail(listings, purpose as ListingCampaignPurpose),
+      html: render(),
       listing: { address: emailData.address, price: emailData.price, url: emailData.detailUrl, photoCount: photoUrls.length },
+    });
+    // Advanced dry-run is intentionally read-only; no submission, audit or transport calls.
+    const { clean, received, duplicate, invalid } = normalizeRecipients(body.recipients);
+    if (clean.length > MAX_CAMPAIGN_RECIPIENTS) return NextResponse.json({ error: "Review a bounded recipient batch first." }, { status: 400 });
+    const { kept, suppressed } = await filterSuppressedRecipients(clean, leadFinder());
+    return NextResponse.json({
+      mode: "dry_run", listing_ids: listingIds,
+      counts: { received, valid: clean.length, duplicate, invalid, suppressed: suppressed.length, deliverable: kept.length },
+      result: { sent: 0, failed: 0, skipped: kept.length },
+      review_only: true,
     });
   }
   const html = investorListingEmail(emailData);
@@ -393,48 +445,12 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Mode-specific pre-flight guards.
-  let testAllowlist: readonly string[] | undefined;
-  const dryRun = mode === "dry_run";
-  if (mode === "test") {
-    const list = Array.isArray(body.testAllowlist)
-      ? (body.testAllowlist as unknown[]).map((a) => String(a).trim().toLowerCase()).filter(Boolean)
-      : [];
-    if (list.length === 0) {
-      return NextResponse.json({ error: "test mode requires a non-empty testAllowlist." }, { status: 400 });
-    }
-    testAllowlist = list;
-  }
-  if (mode === "live") {
-    // Fail-closed staging: live delivery is OFF unless explicitly enabled.
-    if (process.env.CAMPAIGN_LIVE_SEND_ENABLED !== "true") {
-      return NextResponse.json(
-        { error: "Live campaign sending is disabled (CAMPAIGN_LIVE_SEND_ENABLED not set). Use dry_run/test.", counts },
-        { status: 403 },
-      );
-    }
-    // The reviewed count must match what we computed, or the list changed under
-    // the operator — refuse rather than blast a different audience than approved.
-    const confirmed = Number(body.confirmedCount);
-    if (!Number.isFinite(confirmed) || confirmed !== counts.deliverable) {
-      return NextResponse.json(
-        { error: "confirmedCount does not match the deliverable count — re-review before sending.", counts },
-        { status: 409 },
-      );
-    }
-  }
+  // Legacy path is review/dry-run only. No fallback to brokerage SMTP.
+  const dryRun = true;
 
   // ── Orchestrate the send (per-recipient audit, campaign_id, throttle) ────────
   //
-  // COMPLIANCE POSTURE — CAN-SPAM cold commercial outreach (Maya-approved 2026-07-14).
-  // This investor campaign targets 1031/investor prospects sourced from PUBLIC
-  // RECORDS (ACRIS) / the buyer scanner — there is no prior relationship, so prior
-  // opt-in consent is NOT required for commercial EMAIL under CAN-SPAM (15 USC 7704;
-  // consent_captured_at is a TCPA rule for calls/SMS, and the warm-lead consent gate
-  // in /api/crm/email governs opted-in CRM leads — a DIFFERENT path). This path
-  // instead enforces the CAN-SPAM requirements: fail-closed opt-out suppression per
-  // recipient (via sendEmail), a signed one-click List-Unsubscribe, and the physical
-  // postal address in the footer. Recipients that have unsubscribed are never sent.
+  // Legacy dry-run retains its existing per-recipient audit evidence; no delivery.
   const campaign_id = strOrUndef(body.campaign_id) || randomUUID();
   const ipAddress = req.headers.get("x-forwarded-for") ?? undefined;
   const sessionUser = { userId: auth.userId, userType: auth.userType } as SessionUser;
@@ -460,9 +476,8 @@ export async function POST(req: NextRequest) {
   for (const r of kept) {
     const result = await sendEmail(r.email, subject, html, sessionUser, {
       channel: "listings",
-      replyTo: agentEmail || undefined,
+      replyTo: emailData.agentEmail || undefined,
       dryRun,
-      testAllowlist,
     });
 
     let status: "sent" | "failed" | "skipped";
