@@ -89,7 +89,6 @@ for (let attempt = 0; attempt < 30; attempt++) {
 if (!metaRes.ok) { console.error(`$metadata FAILED ${metaRes.status}`); process.exit(2); }
 const xml = await metaRes.text();
 
-const sortKeys = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
 const attr = (tag, name) => (tag.match(new RegExp(`\\b${name}="([^"]*)"`)) || [])[1];
 
 const enums = {};

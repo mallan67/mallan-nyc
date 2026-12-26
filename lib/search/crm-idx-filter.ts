@@ -143,14 +143,14 @@ const DEFAULT_STATUSES = ["Active", "ComingSoon", "ActiveUnderContract", "Pendin
 // office 1 sale / 5 rental; BuyerFinancing on 189 closed sales. The buyer office is carried on 8 of
 // 4,802 Pending sales, so the in-contract "Thru Us" sub-statuses have no live equivalent.
 const thruUs = (office: string) => `(BuyerOfficeMlsId eq '${office}' or CoBuyerOfficeMlsId eq '${office}')`;
-export const SUB_STATUSES: Record<string, { status: string; fields: string[]; clause: (office: string) => string | null }> = {
+export const SUB_STATUSES: Record<string, { status: string; side?: SearchSide; fields: string[]; clause: (office: string) => string | null }> = {
   BackOnMarket: { status: "Active", fields: ["BackOnMarketTimestamp"], clause: () => "BackOnMarketTimestamp ne null" },
-  Sold: { status: "Closed", fields: [], clause: () => null },
-  Rented: { status: "Closed", fields: [], clause: () => null },
-  SoldThruUs: { status: "Closed", fields: ["BuyerOfficeMlsId"], clause: thruUs },
-  RentedThruUs: { status: "Closed", fields: ["BuyerOfficeMlsId"], clause: thruUs },
-  NoFinancing: { status: "Closed", fields: ["BuyerFinancing"], clause: () => "BuyerFinancing has 'Cash'" },
-  Financed: { status: "Closed", fields: ["BuyerFinancing"], clause: () => "(BuyerFinancing ne null and not (BuyerFinancing has 'Cash'))" },
+  Sold: { status: "Closed", side: "sale", fields: [], clause: () => null },
+  Rented: { status: "Closed", side: "rental", fields: [], clause: () => null },
+  SoldThruUs: { status: "Closed", side: "sale", fields: ["BuyerOfficeMlsId"], clause: thruUs },
+  RentedThruUs: { status: "Closed", side: "rental", fields: ["BuyerOfficeMlsId"], clause: thruUs },
+  NoFinancing: { status: "Closed", side: "sale", fields: ["BuyerFinancing"], clause: () => "BuyerFinancing has 'Cash'" },
+  Financed: { status: "Closed", side: "sale", fields: ["BuyerFinancing"], clause: () => "(BuyerFinancing ne null and not (BuyerFinancing has 'Cash'))" },
   Future: { status: "Incomplete", fields: [], clause: () => null },
 };
 
@@ -267,8 +267,66 @@ function toBool(v: string): boolean | null {
 }
 
 const isPresent = (v: unknown) => v !== null && v !== undefined && v !== "";
+
+// RESO BathroomsTotalInteger counts rooms, not fractional bathrooms. Live RLS 2026-12-26:
+// all active Residential/ResidentialLease rows carry Full and Half; historic closed rows can
+// lack either. Thirteen rows carry quarter or three-quarter counts, so don't drop those.
+// Partial is an unspecified fraction (none currently populated); it cannot establish a
+// fractional count. Keep the reported integer room count separate when the detail is unknown.
+export const CRM_BATH_COMPONENT_FIELDS = [
+  "BathroomsFull", "BathroomsHalf", "BathroomsOneQuarter", "BathroomsThreeQuarter", "BathroomsPartial",
+] as const;
+
+export function reportedBathroomComponent(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value.trim()))) return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+export function crmFractionalBathrooms(raw: Record<string, unknown>): number | null {
+  const full = reportedBathroomComponent(raw.BathroomsFull);
+  const half = reportedBathroomComponent(raw.BathroomsHalf);
+  const quarter = raw.BathroomsOneQuarter == null ? 0 : reportedBathroomComponent(raw.BathroomsOneQuarter);
+  const threeQuarter = raw.BathroomsThreeQuarter == null ? 0 : reportedBathroomComponent(raw.BathroomsThreeQuarter);
+  const partial = raw.BathroomsPartial == null ? 0 : reportedBathroomComponent(raw.BathroomsPartial);
+  if (full == null || half == null || quarter == null || threeQuarter == null || partial !== 0) return null;
+  return full + half / 2 + quarter / 4 + threeQuarter * 3 / 4;
+}
+
+/** The existing CRM numeric column: use exact fractional detail when known, otherwise the
+ * actual reported room count, with the mapper carrying its provenance separately. */
+export function crmDisplayBathrooms(raw: Record<string, unknown>): number | null {
+  return crmFractionalBathrooms(raw) ?? reportedBathroomComponent(raw.BathroomsTotalInteger);
+}
 const tokens = (v: unknown) => (isPresent(v) ? String(v).split(",").map((s) => s.trim()).filter(Boolean) : []);
 const hasRealValue = (v: unknown) => tokens(v).some((t) => !NONE_VALUES.includes(t));
+
+// AttendanceType is an RLS CustomFields key, not a Property OData enum. Live Mallan feed
+// 2026-12-26: all 16 current members were observed; some delivered rows still held retired
+// DoormanFullTime/PartTime and VideoDoormanYes. Compare canonical tokens at the CRM
+// read boundary only: keep the provider's raw value and the existing saved-search input intact.
+// CRM "Yes" attendance boxes mean ANY of Yes / FullTime / PartTime in that same staffing role.
+const ATTENDANCE_ROLES = ["doorperson", "videodoorperson", "concierge", "elevatorattendance", "lobbyattendant"] as const;
+function attendanceToken(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^(video)?doorman(?=(?:yes|fulltime|parttime)$)/, (_, video: string | undefined) => video ? "videodoorperson" : "doorperson");
+}
+function positiveAttendance(raw: string): boolean {
+  const v = attendanceToken(raw);
+  return ATTENDANCE_ROLES.some((role) => v === role + "yes" || v === role + "fulltime" || v === role + "parttime");
+}
+function attendanceTest(raw: string): ((v: unknown) => boolean) | null {
+  const wanted = attendanceToken(raw);
+  if (wanted === "none") return (v) => tokens(v).some((t) => attendanceToken(t) === "none");
+  if (!positiveAttendance(wanted)) return null;
+  const anyRole = ATTENDANCE_ROLES.find((role) => wanted === role + "yes");
+  return (v) => tokens(v).some((t) => {
+    const value = attendanceToken(t);
+    return anyRole
+      ? value === anyRole + "yes" || value === anyRole + "fulltime" || value === anyRole + "parttime"
+      : value === wanted;
+  });
+}
+
 
 function compare(actual: number, op: Op, expected: number): boolean {
   switch (op) {
@@ -324,7 +382,8 @@ interface FieldExpression { clause: string; test: (value: unknown) => boolean; e
  *   values are sent as given.
  */
 export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | null = null): CrmIdxQuery {
-  const sides = searchSides(params.get("type"));
+  const typeParam = params.get("type");
+  const sides = searchSides(typeParam);
   const statusParam = params.get("status");
   const wantedStatuses: string[] | null = statusParam === "*" ? null
     : statusParam ? statusParam.split(",").map((v) => v.trim().replace(/\s+/g, "")).filter(Boolean) : DEFAULT_STATUSES;
@@ -334,6 +393,11 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
   const select = new Set<string>();
   const refused: RefusedCriterion[] = [];
   const refuse = (criterion: string, field: string | undefined, reason: string) => refused.push({ criterion, field, reason });
+  // Only an intentional no-type building/identity search may span both residential
+  // sides; a mistyped explicit sale/rental request must not broaden to both.
+  if (typeParam != null && !["sale", "rental", "rent", "building"].includes(typeParam)) {
+    refuse("type", "PropertyType", "Choose sale or rental (building search may span both)");
+  }
 
   // Resolve a Property field for this search, or record why it cannot be searched.
   function resolve(criterion: string, field: string): PropertyFieldFacts | null {
@@ -529,6 +593,74 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
     else { local.push({ criterion, field, source: "property", test: (v) => preds.every((p) => p.test(v)) }); select.add(field); }
   }
 
+  // The professional forms send fractional minBaths/maxBaths, not the RESO integer room count.
+  // Provider arithmetic returned HTTP 500 on 2026-12-26. An OR of integer component bounds
+  // works (1.5–2: 1,737 active sales / 270 rentals in the live probe). Push that necessary
+  // constraint down, also allowing quarter-bath rows, then use the SAME count the mapper uses.
+  // Reuse the existing bounded, completeness-reporting local-criteria path; don't create a
+  // second executor or infer the missing components of historical records.
+  function bathroomRangeCriterion(minRaw: string | null, maxRaw: string | null) {
+    const minSet = minRaw != null && minRaw !== "", maxSet = maxRaw != null && maxRaw !== "";
+    if (!minSet && !maxSet) return;
+    const min = minSet ? Number(minRaw) : 0;
+    const max = maxSet ? Number(maxRaw) : Infinity;
+    if ((minSet && (!minRaw!.trim() || !Number.isFinite(min) || min < 0 || min > Number.MAX_SAFE_INTEGER / 4)) ||
+        (maxSet && (!maxRaw!.trim() || !Number.isFinite(max) || max < 0 || max > Number.MAX_SAFE_INTEGER / 4)) || min > max) {
+      refuse("bathrooms", "BathroomsFull", "Invalid fractional bathroom range");
+      return;
+    }
+    const fullFacts = resolve("bathrooms", "BathroomsFull");
+    const halfFacts = resolve("bathrooms", "BathroomsHalf");
+    if (!fullFacts || !halfFacts) return;
+    const fullExecution = executionOf("bathrooms", "BathroomsFull", fullFacts);
+    const halfExecution = executionOf("bathrooms", "BathroomsHalf", halfFacts);
+    if (!fullExecution || !halfExecution) return;
+    for (const field of CRM_BATH_COMPONENT_FIELDS) {
+      const facts = SEARCH_CONTRACT.property[field];
+      if (!facts || facts.filter === "SUPPRESSED" || facts.select === "REJECTED") {
+        refuse("bathrooms", field, "Cotality does not return the bathroom component");
+        return;
+      }
+      select.add(field);
+    }
+    if (fullExecution === "cotality" && halfExecution === "cotality") {
+      parts.push("BathroomsFull ne null", "BathroomsHalf ne null", "BathroomsFull ge 0", "BathroomsHalf ge 0");
+      // These bounds remain necessary even when additional quarter/three-quarter baths exist.
+      // RESO components are Edm.Int32. A custom ceiling beyond a component's entire
+      // representable range is not a provider predicate; the derived test still applies it.
+      if (maxSet && Math.floor(max) <= 2_147_483_647) parts.push(`BathroomsFull le ${Math.floor(max)}`);
+      if (maxSet && Math.floor(max * 2) <= 2_147_483_647) parts.push(`BathroomsHalf le ${Math.floor(max * 2)}`);
+      const lo = Math.ceil(min * 2), hi = maxSet ? Math.floor(max * 2) : null;
+      const last = hi != null ? Math.floor(hi / 2) : Math.ceil(lo / 2) - 1;
+      // Cap expression size for custom ranges. The existing local criterion remains exact.
+      if (last <= 12 && ["BathroomsOneQuarter", "BathroomsThreeQuarter"].every((field) => SEARCH_CONTRACT.property[field].filter === "SUPPORTED")) {
+        const clauses: string[] = [];
+        for (let full = 0; full <= last; full++) {
+          const minHalf = Math.max(0, lo - 2 * full);
+          const maxHalf = hi != null ? hi - 2 * full : null;
+          if (maxHalf != null && maxHalf < minHalf) continue;
+          const terms = [`BathroomsFull eq ${full}`];
+          if (maxHalf != null && maxHalf === minHalf) terms.push(`BathroomsHalf eq ${minHalf}`);
+          else {
+            if (minHalf > 0) terms.push(`BathroomsHalf ge ${minHalf}`);
+            if (maxHalf != null) terms.push(`BathroomsHalf le ${maxHalf}`);
+          }
+          clauses.push(andGroup(terms));
+        }
+        if (hi == null) clauses.push(`BathroomsFull ge ${Math.ceil(lo / 2)}`);
+        clauses.push("BathroomsOneQuarter gt 0", "BathroomsThreeQuarter gt 0");
+        parts.push(orGroup(clauses));
+      }
+    }
+    local.push({
+      criterion: "bathrooms", field: "BathroomsFull", source: "record",
+      test: (value) => {
+        const count = crmFractionalBathrooms(value as Record<string, unknown>);
+        return count != null && count >= min && count <= max;
+      },
+    });
+  }
+
   // Text criterion on a string Property field (contains / startswith), or contains on a REBNY key.
   function textCriterion(criterion: string, field: string, fn: "contains" | "startswith", value: string) {
     const facts = SEARCH_CONTRACT.custom_fields.keys[field];
@@ -560,7 +692,7 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
     const exclusions: Array<(v: unknown) => boolean> = [];
     for (const raw of rawValues) {
       const pv = parseValue(raw);
-      if ("present" in pv) { choices.push(hasRealValue); continue; }
+      if ("present" in pv) { choices.push(key === "AttendanceType" ? (v) => tokens(v).some(positiveAttendance) : hasRealValue); continue; }
       if ("absent" in pv) { choices.push((v) => !hasRealValue(v)); continue; }
       if (FAIR_HOUSING_REFUSED.test(pv.value)) { refuse(criterion, key, "Fair Housing: not a permitted search criterion"); return null; }
       if (facts.kind === "number" || facts.kind === "timestamp") {
@@ -576,7 +708,14 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
         if (b === null) { refuse(criterion, key, `'${pv.value}' is not Yes/No for ${key}`); return null; }
         base = (v) => String(v) === (b ? "1" : "0");
       } else if (facts.kind === "list") {
-        base = (v) => tokens(v).includes(pv.value);
+        if (key === "AttendanceType") {
+          const test = attendanceTest(pv.value);
+          if (!test || (pv.op !== "eq" && pv.op !== "ne")) {
+            refuse(criterion, key, `'${pv.value}' is not a valid AttendanceType selection`);
+            return null;
+          }
+          base = test;
+        } else base = (v) => tokens(v).includes(pv.value);
       } else {
         const lower = pv.value.toLowerCase();
         base = (v) => String(v ?? "").toLowerCase() === lower;
@@ -715,7 +854,7 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
         criterion, field: "PreviousListPrice", source: "record",
         test: (rec) => {
           const r = rec as Record<string, unknown>, now = Number(r.ListPrice), before = Number(r.PreviousListPrice);
-          return (down && now < before) || (up && now > before);
+          return now > 0 && before > 0 && ((down && now < before) || (up && now > before));
         },
       });
     },
@@ -764,6 +903,13 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
     if (field === "DirectionFaces" && list.length && list.every((v) => LEGACY_DIRECTION_FACES[v])) field = "Exposures";
     list = [...new Set(list.map((v) => legacyCriterionValue(field, v)))];
     if (list.some((v) => FAIR_HOUSING_REFUSED.test(v))) { refuse(field, field, "Fair Housing: not a permitted search criterion"); return; }
+    // The legacy rental OP checkbox sends a Boolean. Cotality OwnerPays is
+    // a multi-select list of property expenses, not broker compensation.
+    // Do not broaden the search, reinterpret an expense, or recreate removed fees.
+    if (field === "OwnerPays" && list.some((v) => /^(true|false)$/i.test(v))) {
+      refuse(field, field, "OwnerPays requires named property expense values; it is not an owner-paid broker fee flag");
+      return;
+    }
     if (field === "ListOfficeMlsId" && list.includes("OwnOffice")) {
       // "In-House (Company)" — Mallan's own office id, resolved live by the pull.
       const own = SEARCH_CONTRACT.mallan_office?.ListOfficeMlsId;
@@ -793,21 +939,31 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
         else invalid.push(v);
         continue;
       }
-      const missing = sub.fields.find((f) => !sides.some((s) => carriedOn(f, s)));
-      if (missing) { refuse("status", missing, `No ${sideLabel} records in Cotality carry ${missing}, which '${v}' needs`); continue; }
+      if (sub.side && !sides.includes(sub.side)) {
+        refuse("status", sub.fields[0] || "StandardStatus", `'${v}' belongs to ${sub.side} searches, not ${sideLabel} searches`);
+        continue;
+      }
+      const statusSides = sub.side ? [sub.side] : sides;
+      const missing = sub.fields.find((f) => !statusSides.some((s) => carriedOn(f, s)));
+      if (missing) { refuse("status", missing, `Cotality does not carry ${missing} for '${v}' on the requested side`); continue; }
       if (sub.clause === thruUs && !office) { refuse("status", "BuyerOfficeMlsId", "Mallan's office is not in the live contract"); continue; }
       const extra = sub.clause(office || "");
-      clauses.push(extra ? `(StandardStatus eq '${sub.status}' and ${extra})` : `StandardStatus eq '${sub.status}'`);
+      // Even the explicit building-level inventory must preserve the meaning
+      // of Sold (sale) versus Rented (lease); Closed itself spans both.
+      const terms = [`StandardStatus eq '${sub.status}'`];
+      if (sides.length > 1 && sub.side) terms.push(`PropertyType eq '${SEARCH_CONTRACT.types[sub.side]}'`);
+      if (extra) terms.push(extra);
+      clauses.push(terms.length === 1 ? terms[0] : andGroup(terms));
     }
     if (invalid.length) refuse("status", "StandardStatus", `Not Cotality StandardStatus values: ${invalid.join(", ")}`);
     else if (clauses.length) parts.push(orGroup([...new Set(clauses)]));
   }
 
   // ── Ranges ──
+  bathroomRangeCriterion(params.get("minBaths"), params.get("maxBaths"));
   const ranges: Array<[string, string, string, string]> = [
     ["price", "ListPrice", "minPrice", "maxPrice"], // sale price and monthly rent are both ListPrice (LeaseAmount is empty live)
     ["bedrooms", "BedroomsTotal", "minBeds", "maxBeds"],
-    ["bathrooms", "BathroomsTotalInteger", "minBaths", "maxBaths"],
     ["rooms", "RoomsTotal", "minRooms", "maxRooms"],
     ["sqft", "LivingArea", "minSqft", "maxSqft"],
     ["yearBuilt", "YearBuilt", "minYear", "maxYear"],

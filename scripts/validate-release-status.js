@@ -13,9 +13,10 @@
  *   - The Vercel commit-status must itself be success — "Vercel Preview
  *     Comments" success is PREVIEW evidence only and is never accepted as
  *     deployment proof (the pre-P2 acceptance is removed).
- *   - Required check runs (pr-check, guardrails, claude-review) must ALL be
- *     present, completed, and successful. A check that has not appeared yet
- *     counts as PENDING, never as pass.
+ *   - Required checks (pr-check, guardrails, and every active main ruleset
+ *     requirement) must be present, completed and successful. Independent review
+ *     requires the existing Codex bot's completed clean exact-commit receipt.
+ *     A missing, stale or incomplete check/review is PENDING, never pass.
  *   - A PR target caps at DEPLOY_PREVIEW (its Vercel deployment is a
  *     preview). DEPLOY_PASS on a push/sha target means checks-complete —
  *     it is still NOT production-alias proof; that upgrade only comes from
@@ -30,7 +31,7 @@
  */
 
 const { execSync } = require('child_process');
-const { evaluateRequiredCheckRequirement } = require('./release-safety/release-truth-verdict.js');
+const { evaluateRequiredCheckRequirement, evaluateCodexReviewRequirement } = require('./release-safety/release-truth-verdict.js');
 
 // ─── CLI ─────────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -43,6 +44,10 @@ const has = (name) => args.includes(name);
 const sha = argFlag('--sha');
 const prNum = argFlag('--pr');
 const jsonOutput = has('--json');
+if (prNum !== null && !/^[1-9]\d*$/.test(prNum)) {
+  console.error('Invalid PR number');
+  process.exit(1);
+}
 // P2: --strict-vercel is deprecated — strict is now the only behavior
 // (Preview Comments success is never deployment proof). Parsed for
 // backward compatibility only.
@@ -73,15 +78,17 @@ function git(cmd) {
 
 function resolveSha() {
   if (sha) {
-    if (sha === 'HEAD' || sha.length < 7) {
-      const resolved = git(`rev-parse ${sha}`);
-      if (!resolved) {
-        console.error(`Could not resolve SHA: ${sha}`);
-        process.exit(1);
-      }
-      return resolved;
+    if (/^[a-f0-9]{40}$/i.test(sha)) return sha.toLowerCase();
+    if (sha !== 'HEAD' && !/^[a-f0-9]{4,39}$/i.test(sha)) {
+      console.error('Expected a commit SHA or HEAD');
+      process.exit(1);
     }
-    return sha;
+    const resolved = git(`rev-parse --verify "${sha}^{commit}"`);
+    if (!resolved || !/^[a-f0-9]{40}$/i.test(resolved)) {
+      console.error(`Could not resolve SHA: ${sha}`);
+      process.exit(1);
+    }
+    return resolved.toLowerCase();
   }
   // Resolve PR head SHA — fetch raw JSON, parse in JS (avoids cross-platform jq quoting)
   const out = gh(`pr view ${prNum} --json headRefOid`);
@@ -90,7 +97,9 @@ function resolveSha() {
     process.exit(1);
   }
   try {
-    return JSON.parse(out).headRefOid;
+    const head = JSON.parse(out).headRefOid;
+    if (typeof head !== 'string' || !/^[a-f0-9]{40}$/i.test(head)) throw new Error('invalid PR head SHA');
+    return head.toLowerCase();
   } catch {
     console.error(`Could not parse PR JSON for ${prNum}`);
     process.exit(1);
@@ -111,55 +120,68 @@ function resolveRepo() {
 const resolvedSha = resolveSha();
 const repo = resolveRepo();
 
-if (!repo) {
+if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
   console.error('Could not resolve repository (gh repo view failed)');
   process.exit(1);
 }
 
-const checkRunsRaw = gh(`api repos/${repo}/commits/${resolvedSha}/check-runs?per_page=100`);
-const statusesRaw = gh(`api repos/${repo}/commits/${resolvedSha}/statuses?per_page=100`);
-
-let checkRuns = [];
-let statuses = [];
-try {
-  if (checkRunsRaw) {
-    const parsed = JSON.parse(checkRunsRaw);
-    checkRuns = (parsed.check_runs || []).map((c) => ({
-      name: c.name,
-      status: c.status,
-      conclusion: c.conclusion,
-      startedAt: c.started_at,
-      completedAt: c.completed_at,
-      url: c.details_url,
-      appId: Number.isInteger(c.app?.id) ? c.app.id : null,
-      createdAt: c.started_at || c.completed_at || null,
-      id: Number.isInteger(c.id) ? c.id : null,
-    }));
+function readCommitEvidence(commitSha) {
+  const checkRunsRaw = gh(`api repos/${repo}/commits/${commitSha}/check-runs?per_page=100`);
+  const statusesRaw = gh(`api repos/${repo}/commits/${commitSha}/statuses?per_page=100`);
+  
+  let checkRuns = [];
+  let statuses = [];
+  let checkRunsReadable = false;
+  let statusesReadable = false;
+  try {
+    if (checkRunsRaw) {
+      const parsed = JSON.parse(checkRunsRaw);
+      checkRunsReadable = Array.isArray(parsed?.check_runs);
+      checkRuns = (checkRunsReadable ? parsed.check_runs : []).map((c) => ({
+        name: c.name,
+        status: c.status,
+        conclusion: c.conclusion,
+        startedAt: c.started_at,
+        completedAt: c.completed_at,
+        url: c.details_url,
+        appId: Number.isInteger(c.app?.id) ? c.app.id : null,
+        createdAt: c.started_at || c.completed_at || null,
+        id: Number.isInteger(c.id) ? c.id : null,
+      }));
+    }
+    if (statusesRaw) {
+      const parsed = JSON.parse(statusesRaw);
+      statusesReadable = Array.isArray(parsed);
+      statuses = (statusesReadable ? parsed : []).map((s) => ({
+        context: s.context,
+        state: s.state,
+        description: s.description,
+        updated_at: s.updated_at,
+        target_url: s.target_url,
+      }));
+    }
+  } catch (e) {
+    console.error('Could not parse GitHub API response:', e.message);
+    process.exit(1);
   }
-  if (statusesRaw) {
-    const parsed = JSON.parse(statusesRaw);
-    statuses = (Array.isArray(parsed) ? parsed : []).map((s) => ({
-      context: s.context,
-      state: s.state,
-      description: s.description,
-      updated_at: s.updated_at,
-      target_url: s.target_url,
-    }));
+  
+  // Dedupe statuses — github returns one per update, we want the latest per context
+  const latestStatusByContext = new Map();
+  for (const s of statuses) {
+    const existing = latestStatusByContext.get(s.context);
+    if (!existing || new Date(s.updated_at) > new Date(existing.updated_at)) {
+      latestStatusByContext.set(s.context, s);
+    }
   }
-} catch (e) {
-  console.error('Could not parse GitHub API response:', e.message);
-  process.exit(1);
+  const dedupedStatuses = [...latestStatusByContext.values()];
+  return { checkRuns, dedupedStatuses, readable: checkRunsReadable && statusesReadable };
 }
 
-// Dedupe statuses — github returns one per update, we want the latest per context
-const latestStatusByContext = new Map();
-for (const s of statuses) {
-  const existing = latestStatusByContext.get(s.context);
-  if (!existing || new Date(s.updated_at) > new Date(existing.updated_at)) {
-    latestStatusByContext.set(s.context, s);
-  }
-}
-const dedupedStatuses = [...latestStatusByContext.values()];
+const auditedEvidence = readCommitEvidence(resolvedSha);
+const dependencyTarget = resolveDependencyTarget();
+const reviewedEvidence = dependencyTarget.ok && dependencyTarget.reviewed_sha !== resolvedSha
+  ? readCommitEvidence(dependencyTarget.reviewed_sha) : auditedEvidence;
+const { checkRuns, dedupedStatuses } = auditedEvidence;
 
 // ─── Evaluate ────────────────────────────────────────────────────────────
 const evaluation = {
@@ -171,6 +193,12 @@ const evaluation = {
   statuses: dedupedStatuses,
   evaluation: {
     required_checks: [],
+    dependency_target: dependencyTarget.ok ? {
+      audited_sha: resolvedSha, reviewed_sha: dependencyTarget.reviewed_sha,
+      pr_number: dependencyTarget.pr_number, mode: dependencyTarget.mode,
+      ...(dependencyTarget.tree_sha ? { tree_sha: dependencyTarget.tree_sha } : {}),
+    } : null,
+    dependency_target_error: dependencyTarget.ok ? null : dependencyTarget.reason,
     deploy_proof: null,
     blocking_failures: [],
     pending: [],
@@ -467,26 +495,133 @@ const requiredSpecs = new Map();
 for (const spec of [
   { context: 'pr-check', integration_id: null },
   { context: 'guardrails', integration_id: null },
-  { context: 'claude-review', integration_id: null },
   ...rulesetDiscovery.checks,
 ]) {
   const key = spec.context + '\u0000' + String(spec.integration_id ?? 'any');
   requiredSpecs.set(key, spec);
 }
 
-for (const requirement of requiredSpecs.values()) {
-  const result = evaluateRequiredCheckRequirement(requirement, checkRuns, dedupedStatuses);
-  evaluation.evaluation.required_checks.push(result.record);
-
+function recordRequiredCheck(requirement, evidence, checkedSha, additional = false) {
+  const result = evaluateRequiredCheckRequirement(requirement, evidence.checkRuns, evidence.dedupedStatuses);
+  // The identical reviewed tree supplies PR-only checks for a merged commit.
+  // A check actually present on the merged SHA is additional evidence; if it
+  // is failing or pending it cannot be hidden by the reviewed-head result.
+  if (additional && !result.record.present) return;
+  const name = additional ? requirement.context + ' (audited SHA)' : requirement.context;
+  evaluation.evaluation.required_checks.push({ ...result.record, name, checked_sha: checkedSha });
   if (result.failure) {
     evaluation.evaluation.blocking_failures.push({
-      name: requirement.context,
-      detail: result.failure.detail,
-      url: result.failure.url,
+      name, detail: result.failure.detail, url: result.failure.url,
     });
   } else if (result.pending) {
-    evaluation.evaluation.pending.push(requirement.context);
+    evaluation.evaluation.pending.push(name);
   }
+}
+for (const requirement of requiredSpecs.values()) {
+  const reviewedSha = dependencyTarget.ok ? dependencyTarget.reviewed_sha : resolvedSha;
+  recordRequiredCheck(requirement, reviewedEvidence, reviewedSha);
+  if (reviewedEvidence !== auditedEvidence) recordRequiredCheck(requirement, auditedEvidence, resolvedSha, true);
+}
+
+// A merged identical tree still needs the reviewed head's preview status in
+// addition to the target SHA's own Vercel commit status. Preview comments alone
+// are never proof; a missing or failed source preview is not waived on merge.
+if (reviewedEvidence !== auditedEvidence) {
+  if (!auditedEvidence.readable || !reviewedEvidence.readable) evaluation.evaluation.pending.push('merged-commit-check-evidence-unavailable');
+  const sourceVercel = reviewedEvidence.dedupedStatuses.find((s) => s.context === 'Vercel');
+  const name = 'reviewed-head-preview';
+  const state = sourceVercel?.state === 'success' ? 'success' :
+    ['failure', 'error'].includes(sourceVercel?.state) ? 'failure' : 'pending';
+  evaluation.evaluation.required_checks.push({
+    name, state, present: !!sourceVercel, checked_sha: dependencyTarget.reviewed_sha,
+    sources: sourceVercel ? [{ source: 'Vercel commit-status', state: sourceVercel.state, url: sourceVercel.target_url }] : [],
+  });
+  if (state === 'failure') evaluation.evaluation.blocking_failures.push({ name, detail: sourceVercel.description || sourceVercel.state, url: sourceVercel.target_url });
+  else if (state === 'pending') evaluation.evaluation.pending.push(name);
+}
+
+/** Read exact GitHub PR/commit relationships; never trust a synthetic merge
+ * ref, a tree that differs from the reviewed head, or an ambiguous association.
+ * A PR audit always checks the exact audited PR head. A SHA-only audit can
+ * bind a real merge into main to its exact reviewed source only when GitHub
+ * proves both commits have IDENTICAL Git trees (e.g. Mallan PR #683).
+ */
+function parsePages(raw) {
+  if (!raw) return null;
+  try {
+    const pages = JSON.parse(raw);
+    return Array.isArray(pages) && pages.length > 0 && pages.every(Array.isArray) &&
+      pages.flat().every((item) => item && typeof item === 'object' && !Array.isArray(item))
+      ? pages.flat() : null;
+  } catch { return null; }
+}
+
+function readJson(raw) {
+  try { return raw ? JSON.parse(raw) : null; }
+  catch { return null; }
+}
+
+function isFullSha(value) { return typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value); }
+function sameSha(a, b) { return isFullSha(a) && isFullSha(b) && a.toLowerCase() === b.toLowerCase(); }
+function sameBaseRepo(p) {
+  return typeof p?.base?.repo?.full_name === 'string' && p.base.repo.full_name.toLowerCase() === repo.toLowerCase();
+}
+
+function resolveDependencyTarget() {
+  const unavailable = (reason) => ({ ok: false, reason });
+  let number = prNum;
+  if (!number) {
+    const linked = parsePages(gh('api --paginate --slurp --method GET repos/' + repo + '/commits/' +
+      resolvedSha + '/pulls -f per_page=100'));
+    if (!linked) return unavailable('associated PR discovery unavailable');
+    const candidates = linked.filter((p) => sameBaseRepo(p) && Number.isSafeInteger(p.number) && p.number > 0 &&
+      (sameSha(p.head?.sha, resolvedSha) ||
+       (p.base?.ref === 'main' && typeof p.merged_at === 'string' && Number.isFinite(Date.parse(p.merged_at)) && sameSha(p.merge_commit_sha, resolvedSha))));
+    if (candidates.length !== 1) return unavailable('no unambiguous exact-head or merged-main PR matching the audited SHA');
+    number = String(candidates[0].number);
+  }
+  if (!/^[1-9]\d*$/.test(String(number))) return unavailable('invalid review PR number');
+  const pr = readJson(gh('api repos/' + repo + '/pulls/' + number));
+  if (!pr || String(pr.number) !== String(number) || !sameBaseRepo(pr) || !isFullSha(pr.head?.sha)) {
+    return unavailable('review PR identity unavailable');
+  }
+  const reviewedSha = pr.head.sha.toLowerCase();
+  if (sameSha(reviewedSha, resolvedSha)) {
+    return { ok: true, pr_number: Number(number), reviewed_sha: reviewedSha, mode: 'exact-head' };
+  }
+  // Never move a PR check to a later head or to its synthetic merge ref.
+  if (prNum) return unavailable('PR head no longer matches the audited SHA');
+  if (pr.merged !== true || typeof pr.merged_at !== 'string' || !Number.isFinite(Date.parse(pr.merged_at)) || pr.base.ref !== 'main' ||
+      !sameSha(pr.merge_commit_sha, resolvedSha)) {
+    return unavailable('audited SHA is not the verified merge result of this main PR');
+  }
+  const mergeCommit = readJson(gh('api repos/' + repo + '/git/commits/' + resolvedSha));
+  const reviewCommit = readJson(gh('api repos/' + repo + '/git/commits/' + reviewedSha));
+  if (!sameSha(mergeCommit?.sha, resolvedSha) || !sameSha(reviewCommit?.sha, reviewedSha) ||
+      !sameSha(mergeCommit?.tree?.sha, reviewCommit?.tree?.sha)) {
+    return unavailable('merged tree does not prove identical content to the reviewed PR head');
+  }
+  return {
+    ok: true, pr_number: Number(number), reviewed_sha: reviewedSha,
+    mode: 'merged-identical-tree', tree_sha: mergeCommit.tree.sha.toLowerCase(),
+  };
+}
+
+function readCodexReviewRequirement() {
+  if (!dependencyTarget.ok) return evaluateCodexReviewRequirement(resolvedSha, null, dependencyTarget.reason);
+  const comments = parsePages(gh('api --paginate --slurp --method GET repos/' + repo +
+    '/issues/' + dependencyTarget.pr_number + '/comments -f per_page=100'));
+  return evaluateCodexReviewRequirement(dependencyTarget.reviewed_sha, comments, 'Codex review comments unavailable');
+}
+
+const codexReview = readCodexReviewRequirement();
+evaluation.evaluation.required_checks.push(codexReview.record);
+if (codexReview.failure) {
+  evaluation.evaluation.blocking_failures.push({
+    name: 'codex-review', detail: codexReview.failure.detail, url: codexReview.failure.url,
+  });
+} else if (codexReview.pending) {
+  evaluation.evaluation.pending.push('codex-review');
 }
 
 // 3. Final verdict

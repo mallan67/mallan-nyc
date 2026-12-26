@@ -90,7 +90,10 @@ jest.mock('@/lib/auth', () => ({
 }));
 
 // CMA engine mock — controls the comps return shape per test
-const findCompsMock = jest.fn<Promise<unknown[]>, unknown[]>(async () => []);
+const subjectEvidence = { fractional: null, provider_value: 1.5, source: 'unverified', reason: 'input_differs' };
+const findCompsMock = jest.fn<Promise<{ comps: unknown[]; subject_bathrooms: typeof subjectEvidence }>, unknown[]>(async () => ({
+  comps: [], subject_bathrooms: subjectEvidence,
+}));
 const estimateValueMock = jest.fn<unknown, unknown[]>(() => ({ estimated: 1500000, low: 1425000, high: 1575000 }));
 jest.mock('@/lib/cma/engine', () => ({
   __esModule: true,
@@ -99,6 +102,7 @@ jest.mock('@/lib/cma/engine', () => ({
   // The route also cleans the agent's adjustment rules and lines (Broker Price Opinion, 2026-10-27): real, pure helpers
   resolveRates: jest.requireActual('@/lib/cma/engine').resolveRates,
   cleanManual: jest.requireActual('@/lib/cma/engine').cleanManual,
+  cmaSearchSide: jest.requireActual('@/lib/cma/engine').cmaSearchSide,
 }));
 
 // Market-report generator mock — returns the new shape with ai_meta
@@ -137,7 +141,7 @@ beforeEach(() => {
   commissionPaymentFindManyMock.mockReset();
   commissionPaymentFindManyMock.mockResolvedValue([]);
   findCompsMock.mockReset();
-  findCompsMock.mockResolvedValue([]);
+  findCompsMock.mockResolvedValue({ comps: [], subject_bathrooms: subjectEvidence });
   estimateValueMock.mockClear();
   generateMarketReportMock.mockClear();
   requireAgentOrBrokerMock.mockReset();
@@ -162,7 +166,7 @@ beforeEach(() => {
 
 describe('POST /api/crm/cma — empty-comps fail-loud', () => {
   it('returns 422 + does NOT create a CmaReport when findComps returns []', async () => {
-    findCompsMock.mockResolvedValue([]);
+    findCompsMock.mockResolvedValue({ comps: [], subject_bathrooms: subjectEvidence });
 
     const { POST } = await import('@/app/api/crm/cma/route');
     const res = await POST(
@@ -175,6 +179,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
           listing_type: 'sale',
           property_type: 'Condo',
           bedrooms: 2,
+          bathrooms: 2,
         },
       }),
     );
@@ -199,7 +204,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
   });
 
   it('returns 201 + creates CmaReport when findComps returns >0 comps (happy path)', async () => {
-    findCompsMock.mockResolvedValue([
+    findCompsMock.mockResolvedValue({ comps: [
       {
         listing_id: 'RLS1',
         address: '402 East 90th St',
@@ -213,7 +218,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
         adjustments: [],
         adjusted_price: 1500000,
       },
-    ]);
+    ], subject_bathrooms: subjectEvidence });
 
     const { POST } = await import('@/app/api/crm/cma/route');
     const res = await POST(
@@ -226,6 +231,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
           listing_type: 'sale',
           property_type: 'Condo',
           bedrooms: 2,
+          bathrooms: 2,
         },
       }),
     );
@@ -233,6 +239,16 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
     expect(res.status).toBe(201);
     expect(cmaReportCreateMock).toHaveBeenCalledTimes(1);
     expect(estimateValueMock).toHaveBeenCalledTimes(1);
+    expect(cmaReportCreateMock).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        subject_details: expect.objectContaining({
+          bathrooms: 2,
+          bathrooms_fractional: null,
+          bathrooms_provenance: subjectEvidence,
+        }),
+      }),
+    });
+    expect((await res.json()).subject_bathrooms).toEqual(subjectEvidence);
   });
 });
 

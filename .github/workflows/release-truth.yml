@@ -29,8 +29,16 @@ on:
         required: false
         type: string
 
+# Superseded PR heads must not spend another full dependency-wait budget.
+# Push and manual audits keep their independent runs and production proof.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('release-truth-pr-{0}', github.event.pull_request.number) || format('release-truth-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
+  checks: read
+  issues: read
   statuses: write
   pull-requests: write
 
@@ -101,6 +109,7 @@ jobs:
         run: npm ci
 
       - name: Wait for PR release dependencies to settle
+        id: dependencies
         if: github.event_name == 'pull_request'
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -108,29 +117,58 @@ jobs:
         run: |
           set -euo pipefail
           final="DEPLOY_PENDING"
+          detail="dependencies not yet evaluated"
+          fail_dependency() {
+            printf '%s\n' "$2" > release-truth-reasons.txt
+            printf 'verdict=%s\n' "$1" >> "$GITHUB_OUTPUT"
+            echo "::error::$1 (see dependency log and job summary)"
+            exit 1
+          }
           # pr-check takes 18-24 minutes here, so 60 attempts at about 12 seconds (12 minutes) always ran out first
           # and posted a failure status until the job was re-run by hand. 90 attempts at about 32 seconds is
           # about 48 minutes. A failed required check (DEPLOY_FAIL) still ends the wait at once.
           # --sha pins the audit to the commit of THIS run: given --pr alone the validator asks GitHub for the
           # PR head at every attempt, so a newer push would change what an older run is waiting for.
           for attempt in $(seq 1 90); do
-            node scripts/validate-release-status.js --sha "$TARGET_SHA" --pr "$PR_NUMBER" --json > /tmp/release-deps.json
-            final=$(node -e 'const d=require("/tmp/release-deps.json"); process.stdout.write(String(d.verdict||"DEPLOY_UNKNOWN"))')
-            echo "release dependency verdict attempt $attempt: $final"
+            rc=0
+            node scripts/validate-release-status.js --sha "$TARGET_SHA" --pr "$PR_NUMBER" --json > /tmp/release-deps.json || rc=$?
+            final=$(node -e 'const d=require("/tmp/release-deps.json"); if (typeof d.verdict!=="string") process.exit(1); process.stdout.write(d.verdict)') \
+              || fail_dependency ERROR "deploy validator output missing/invalid (exit $rc)"
+            detail=$(node -e '
+              const e=require("/tmp/release-deps.json").evaluation;
+              if (!e || !Array.isArray(e.pending) || !Array.isArray(e.blocking_failures) || !Array.isArray(e.required_checks)) process.exit(1);
+              const failures=e.blocking_failures.map(f=>String(f.name)+": "+String(f.detail||"failed"));
+              const pending=e.pending.map(String);
+              const review=e.required_checks.find(c=>c.name==="codex-review" && c.state!=="success");
+              const parts=[...failures, ...(pending.length?["pending: "+pending.join(", ")]:[]), ...(review?[String(review.detail)]:[])];
+              process.stdout.write((parts.join(" | ")||"no blocking or pending dependencies").replace(/\s+/g," ").slice(0,800));
+            ') || fail_dependency ERROR "deploy validator dependencies missing/invalid (exit $rc)"
+            echo "release dependency verdict attempt $attempt: $final — $detail"
+            case "$final:$rc" in
+              DEPLOY_PREVIEW:0|DEPLOY_PENDING:0|DEPLOY_UNKNOWN:0|DEPLOY_FAIL:1) ;;
+              *) fail_dependency ERROR "Unexpected deploy validator verdict/exit: $final/$rc" ;;
+            esac
             case "$final" in
               DEPLOY_PREVIEW|DEPLOY_FAIL) break ;;
               DEPLOY_PENDING|DEPLOY_UNKNOWN) sleep 30 ;;
-              *) echo "Unexpected deploy validator verdict: $final" >&2; exit 1 ;;
             esac
           done
           echo "PR release dependencies settled/bounded at: $final"
+          if [ "$final" = "DEPLOY_FAIL" ]; then
+            fail_dependency DEPLOY_INVALID "$detail"
+          fi
           if [ "$final" = "DEPLOY_PENDING" ] || [ "$final" = "DEPLOY_UNKNOWN" ]; then
             echo "::error::Release Truth dependency wait expired while exact-head proof was still $final."
+            printf '%s\n' "dependency wait expired; exact-head proof incomplete — $detail" > release-truth-reasons.txt
+            echo "verdict=DEPENDENCY_WAIT_EXPIRED" >> "$GITHUB_OUTPUT"
             gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/${{ steps.target.outputs.sha }}" \
               -f state=failure \
               -f context=release-truth \
               -f description="dependency wait expired; exact-head proof incomplete" \
               -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            # Do not overwrite the precise timeout status in the always() status step.
+            # If the POST failed, that step still has the verdict and reasons as a fallback.
+            echo "status_posted=true" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
@@ -318,22 +356,22 @@ jobs:
         # (the PR HEAD sha, so it is visible ON the PR). No PR comment / email.
         # The workflow never fails on the verdict — the aggregator exits 0; this
         # step only sets a status (PARTIAL/UNVERIFIED => pending, advisory).
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && always()
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && always() && steps.dependencies.outputs.status_posted != 'true'
         run: |
           # P2 fail-closed default: an empty/unrecognized verdict posts
           # "error", never "success". Reasons are read from the file the
           # aggregator step wrote — NEVER passed through GitHub expression
           # interpolation into shell quoting (reason text is arbitrary and
           # must not touch the shell as code).
-          verdict="${{ steps.aggregator.outputs.verdict }}"
+          verdict="${{ steps.aggregator.outputs.verdict || steps.dependencies.outputs.verdict }}"
           state="error"
           case "$verdict" in
             PROD_PROVEN|PREVIEW_PROVEN|CODE_VALID) state="success" ;;
             PARTIAL|UNVERIFIED) state="pending" ;;
-            DEPLOY_INVALID|REGRESSION|CLAIM_OVERSTATED) state="failure" ;;
+            DEPLOY_INVALID|DEPENDENCY_WAIT_EXPIRED|REGRESSION|CLAIM_OVERSTATED) state="failure" ;;
             ERROR|'') verdict="ERROR"; state="error" ;;
           esac
-          reasons="$(head -c 120 release-truth-reasons.txt 2>/dev/null || echo 'no reasons captured')"
+          reasons="$(node -e 'try { process.stdout.write(Array.from(require("fs").readFileSync("release-truth-reasons.txt","utf8").replace(/\s+/g," ")).slice(0,100).join("")); } catch { process.stdout.write("no reasons captured"); }')"
           gh api -X POST "repos/${{ github.repository }}/statuses/${{ steps.target.outputs.sha }}" \
             -f state="$state" \
             -f context="release-truth" \
@@ -373,7 +411,7 @@ jobs:
           {
             echo "## Release Truth — ${{ steps.target.outputs.label }}"
             echo ""
-            echo "**Verdict:** \`${{ steps.aggregator.outputs.verdict || 'ERROR' }}\`"
+            echo "**Verdict:** \`${{ steps.aggregator.outputs.verdict || steps.dependencies.outputs.verdict || 'ERROR' }}\`"
             echo ""
             echo "**Reasons:** $(cat release-truth-reasons.txt 2>/dev/null || echo 'no reasons captured')"
             echo ""
@@ -384,17 +422,17 @@ jobs:
 
       - name: Enforce production gate
         # Runs LAST so the aggregator verdict, commit status, and summary are
-        # always published first. Fails the run when phase-1 identity did not
-        # MATCH, OR the phase-2 post-smoke reconfirm rejected (alias identity
-        # changed during the smoke window). Either way the proofs were discarded
-        # and the status is pending/failure — this makes the RUN fail-closed too,
-        # so a slow/missing/switched deploy is visible and retriable.
+        # always published first. The actual production run requires both the
+        # approved exact release dependencies and the two-phase identity/smoke
+        # proof. A failed, missing or unverified review/check/proof cannot leave
+        # the run green just because the alias serves the commit.
         # Event-gated so PR / non-main events never reach the fail branch (they
         # skip the production-proof steps entirely and stay advisory/pending).
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') &&
           ((steps.verify.outputs.rc != '' && steps.verify.outputs.rc != '0') ||
-           (steps.reconfirm.outputs.reconfirm_rc != '' && steps.reconfirm.outputs.reconfirm_rc != '0'))
+           (steps.reconfirm.outputs.reconfirm_rc != '' && steps.reconfirm.outputs.reconfirm_rc != '0') ||
+           steps.aggregator.outputs.verdict != 'PROD_PROVEN')
         run: |
-          echo "Production identity gate FAILED (phase-1 rc='${{ steps.verify.outputs.rc }}', phase-2 reconfirm rc='${{ steps.reconfirm.outputs.reconfirm_rc }}') — failing the run"
+          echo "Production release gate FAILED (verdict='${{ steps.aggregator.outputs.verdict }}', phase-1 rc='${{ steps.verify.outputs.rc }}', phase-2 reconfirm rc='${{ steps.reconfirm.outputs.reconfirm_rc }}') — failing the run"
           exit 1

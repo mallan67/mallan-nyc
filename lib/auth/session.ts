@@ -106,6 +106,25 @@ export async function validateSession(
     return null;
   }
 
+  // A professional's session is not a perpetual authorization. Check the
+  // same active-account and current-role facts as login/MFA before returning
+  // OR extending the session. This covers suspension, deactivation, removal,
+  // and role changes from every writer, not just the broker's PATCH route.
+  // Client/lead sessions deliberately retain their existing path.
+  if (session.user_type === "agent") {
+    const agent = await prisma.agent.findUnique({
+      where: { id: session.user_id },
+      select: { status: true, role: true },
+    });
+    if (!agent || agent.status !== "active" ||
+        agent.role.toUpperCase() !== session.role.toUpperCase()) {
+      // Retire the invalid token just as we retire an expired one. Never
+      // refresh it, including when the professional is subsequently restored.
+      await prisma.session.delete({ where: { token } }).catch(() => {});
+      return null;
+    }
+  }
+
   // Rotate if within refresh threshold — use role-appropriate duration
   const timeUntilExpiry = session.expires_at.getTime() - Date.now();
   if (timeUntilExpiry < REFRESH_THRESHOLD_MS) {

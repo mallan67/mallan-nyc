@@ -111,6 +111,7 @@ describe('release-safety P2 — workflow wiring pins', () => {
     expect(rt).not.toMatch(/if:[^\n]*workflow_dispatch/);
     // The enforce gate must carry the push-to-main gate (its absence failed #565).
     expect(rt).toMatch(/Enforce production gate[\s\S]*github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'[\s\S]*reconfirm_rc/);
+    expect(rt).toMatch(/Enforce production gate[\s\S]*steps\.aggregator\.outputs\.verdict != 'PROD_PROVEN'/);
   });
 
   test('feed + media sync run on the unified One Cycle cadence (*/10), not independent crons', () => {

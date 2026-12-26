@@ -53,6 +53,7 @@ const path = require('path');
 const { execSync, spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
+const { aggregate, decideExitCode, applyProductionIdentityProof } = require('./release-safety/release-truth-verdict.js');
 
 // ─── CLI ─────────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -158,14 +159,18 @@ if (!shouldSkip('deploy') && (prNum || sha)) {
   const r = runJson(path.join(ROOT, 'scripts', 'validate-release-status.js'), releaseArgs);
   layers.deploy = {
     exit_code: r.code,
-    verdict: r.json?.verdict || 'DEPLOY_UNKNOWN',
+    verdict: r.code === 0 ? (r.json?.verdict || 'DEPLOY_UNKNOWN') :
+      r.json?.verdict === 'DEPLOY_FAIL' ? 'DEPLOY_FAIL' : 'DEPLOY_UNKNOWN',
+    sha: r.json?.sha || null,
+    pr: r.json?.pr ?? null,
+    dependency_target: r.json?.evaluation?.dependency_target || null,
+    blocking_failures: r.json?.evaluation?.blocking_failures ?? null,
+    pending: r.json?.evaluation?.pending ?? null,
   };
 }
 
-// Layer 4b — production-alias deploy proof (P2). --deploy-proof <file> takes
-// the JSON output of scripts/release-safety/verify-deployment-sha.js. Only a
-// MATCH verdict upgrades the deploy layer to DEPLOY_PROD_PROVEN; anything
-// else (missing file, invalid JSON, non-MATCH) degrades it fail-closed.
+// Layer 4b — production alias identity is additional evidence, not a replacement
+// for the exact-head/identical-merge-tree required checks and review.
 if (argFlag('--deploy-proof')) {
   const proofPath = argFlag('--deploy-proof');
   let proof = null;
@@ -174,27 +179,9 @@ if (argFlag('--deploy-proof')) {
   } catch {
     proof = null;
   }
-  if (proof && proof.verdict === 'MATCH') {
-    layers.deploy = {
-      exit_code: 0,
-      verdict: 'DEPLOY_PROD_PROVEN',
-      source: 'verify-deployment-sha (production alias)',
-      // Full structured identity — the verdict module BINDS the smoke
-      // evidence to these exact fields before PROD_PROVEN is reachable.
-      deployed_sha: proof.deployed_sha || null,
-      deployment_id: proof.deployment_id || null,
-      alias_host: proof.alias_host || null,
-      aliases: proof.aliases || [],
-      observed_at: proof.observed_at || null,
-    };
-  } else {
-    layers.deploy = {
-      exit_code: 1,
-      verdict: 'DEPLOY_UNKNOWN',
-      source: 'verify-deployment-sha (production alias)',
-      note: proof ? `alias verifier verdict ${proof.verdict}: ${proof.reason || ''}` : `deploy-proof file unreadable: ${proofPath}`,
-    };
-  }
+  // applyProductionIdentityProof can create DEPLOY_PROD_PROVEN only after a
+  // successful exact-target dependency verdict. It preserves failures.
+  layers.deploy = applyProductionIdentityProof(layers.deploy, proof, !!prNum);
 }
 
 // Layer 7b — runtime smoke evidence (P2). --smoke-evidence <file> takes the
@@ -252,7 +239,7 @@ if (!shouldSkip('claim') && prNum) {
 // (pure + unit-tested). Key change vs the pre-P2 inline version: a deploy
 // target with DEPLOY_PENDING / DEPLOY_UNKNOWN aggregates to UNVERIFIED —
 // never "CODE_VALID / clean enough to ship" (the PR #523 lesson).
-const { aggregate, decideExitCode } = require('./release-safety/release-truth-verdict.js');
+// The shared verdict and dependency/identity binding functions were loaded above.
 
 // PR claim verifier — extracts claim phrases AND maps each specific claim to
 // specific evidence. A claim "closes C15" requires C15's UCBA validator to

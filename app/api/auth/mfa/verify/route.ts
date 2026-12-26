@@ -64,6 +64,12 @@ export async function POST(req: NextRequest) {
       await prisma.mfaSession.delete({ where: { id: mfaSess.id } }).catch(() => {});
       return NextResponse.json({ error: "Account not found" }, { status: 400 });
     }
+    // A broker challenge cannot mint access after the underlying professional
+    // record is suspended, deactivated, or no longer the broker.
+    if (agent.status !== "active" || agent.role.toUpperCase() !== "BROKER") {
+      await prisma.mfaSession.delete({ where: { id: mfaSess.id } }).catch(() => {});
+      return NextResponse.json({ error: "Account is no longer eligible for this sign-in" }, { status: 403 });
+    }
 
     // Audit helper
     const auditUser: SessionUser = {

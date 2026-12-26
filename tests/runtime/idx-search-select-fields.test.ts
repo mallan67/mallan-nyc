@@ -51,6 +51,12 @@ describe('SEARCH_SELECT_FIELDS · DownPaymentAssistance coverage (Codex #352)', 
     expect(dupes).toEqual([]);
   });
 
+  it('selects every component for the actual fractional bathroom count and the distinct reported room count', () => {
+    for (const field of ["BathroomsFull", "BathroomsHalf", "BathroomsOneQuarter", "BathroomsThreeQuarter", "BathroomsPartial", "BathroomsTotalInteger"]) {
+      expect(SEARCH_SELECT_FIELDS).toContain(field);
+    }
+  });
+
   it('does not fetch unused MlsStatus (2026-10-03 Status residue cutover: mapTrestleToCrmListing never reads it)', () => {
     expect(SEARCH_SELECT_FIELDS).not.toContain('MlsStatus');
   });

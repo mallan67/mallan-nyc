@@ -1,5 +1,5 @@
 import { resolveListingMedia } from "@/lib/media/listing-media-resolver";
-import { daysOnMarket, parseCustomFields } from "@/lib/search/crm-idx-filter";
+import { crmDisplayBathrooms, crmFractionalBathrooms, daysOnMarket, parseCustomFields, reportedBathroomComponent, SEARCH_CONTRACT } from "@/lib/search/crm-idx-filter";
 import { boroughDisplay } from "@/lib/idx/geography";
 // CommonInterest is read through the raw-contract accessor (convergence 2026-10-02 cutover).
 import { readCotalityCommonInterest, readCotalityPropertySubType } from "@/lib/cotality/property";
@@ -70,7 +70,7 @@ export interface OfficeContact { name: string; mlsId: string | null; phone: stri
 const text = (v: unknown) => (v == null || v === "" ? null : String(v));
 const yn = (v: unknown) => (v === true || v === "true" ? true : v === false || v === "false" ? false : null);
 // Cotality carries placeholder phones such as "-" (live 2026-10-24): a phone needs at least 7 digits.
-const phone = (v: unknown) => (v != null && String(v).replace(/D/g, "").length >= 7 ? String(v).trim() : null);
+const phone = (v: unknown) => (v != null && String(v).replace(/\D/g, "").length >= 7 ? String(v).trim() : null);
 
 /**
  * PublicRemarks is text in RESO, but live Cotality delivers most remarks as HTML: 6,561 of 10,184 Active
@@ -158,6 +158,20 @@ export function listingTours(raw: Record<string, unknown>): ListingTour[] {
 // reader-side gate at lib/compliance/gates.ts (idxPlusPreFiltered option).
 function isIdxPlusDisplayFlagOn(v: unknown): boolean {
   return v !== false && v !== "false" && v !== "FALSE";
+}
+
+
+/** Read the existing canonical provider labels; never create a parallel dictionary
+ * or infer an exclusive agreement merely because a row came from the RLS feed.
+ * The raw ListingAgreement is retained for criteria and reports.
+ */
+function listingAgreementLabel(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "Not reported";
+  const value = raw.trim();
+  const labels = SEARCH_CONTRACT.lookups.ListingAgreement;
+  return labels && Object.prototype.hasOwnProperty.call(labels, value)
+    ? labels[value]
+    : "Unrecognized listing agreement";
 }
 
 export function mapDisplayPropertyType(raw: Record<string, unknown>): string {
@@ -369,12 +383,19 @@ export function mapTrestleToCrmListing(
     totalMonthly: isRental ? price : monthlyTax + maintCC,
     rooms: Number(raw.RoomsTotal) || 0,
     beds: Number(raw.BedroomsTotal) || 0,
-    baths:
-      raw.BathroomsTotalInteger != null ? Number(raw.BathroomsTotalInteger) :
-      (Number(raw.BathroomsFull) || 0) +
-      (Number(raw.BathroomsHalf) || 0) * 0.5,
-    fullBaths: Number(raw.BathroomsFull) || 0,
-    halfBaths: Number(raw.BathroomsHalf) || 0,
+    // Preserve the actual integer room count separately. The existing numeric CRM
+    // column may display it for old records, but CMA and precise range criteria never
+    // assume that the reported number of rooms is a fractional bathroom count.
+    baths: crmDisplayBathrooms(raw),
+    bathroomsFractional: crmFractionalBathrooms(raw),
+    bathroomsTotalInteger: reportedBathroomComponent(raw.BathroomsTotalInteger),
+    bathroomCountBasis: crmFractionalBathrooms(raw) != null ? "fractional" :
+      reportedBathroomComponent(raw.BathroomsTotalInteger) != null ? "reported-rooms" : "not-reported",
+    fullBaths: reportedBathroomComponent(raw.BathroomsFull),
+    halfBaths: reportedBathroomComponent(raw.BathroomsHalf),
+    quarterBaths: reportedBathroomComponent(raw.BathroomsOneQuarter),
+    threeQuarterBaths: reportedBathroomComponent(raw.BathroomsThreeQuarter),
+    partialBaths: reportedBathroomComponent(raw.BathroomsPartial),
     reTaxes: monthlyTax,
     maintCC,
     intSqft: raw.LivingArea != null ? Number(raw.LivingArea) : null,
@@ -418,7 +439,7 @@ export function mapTrestleToCrmListing(
     era,
     buildingName: raw.BuildingName ? String(raw.BuildingName) : null,
     buildingKey: raw.BuildingKeyNumeric != null ? Number(raw.BuildingKeyNumeric) : null,
-    listingType: "Exclusive",
+    listingType: listingAgreementLabel(raw.ListingAgreement),
     lid: String(raw.ListingId || ""),
     // SourceSystemKey is suppressed by Cotality; the Cotality record key is ListingKey.
     wid: raw.ListingKey ? String(raw.ListingKey) : null,
