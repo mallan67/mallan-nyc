@@ -1,12 +1,12 @@
-// /api/crm/market-report — AI Market Report Builder
+// /api/crm/market-report — Current Cotality Market Report Builder
 // POST: Generate a new market report
 // GET: List previously generated reports (future: store in DB)
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAgentOrBroker, isAuthError } from "@/lib/auth";
-import { generateMarketReport } from "@/lib/market-report/generator";
+import { generateMarketReport, MARKET_REPORT_PROPERTY_TYPES } from "@/lib/market-report/generator";
 
-export const maxDuration = 60; // AI generation can take time
+export const maxDuration = 60; // Bounded Cotality lookups
 
 export async function POST(req: NextRequest) {
   const auth = await requireAgentOrBroker(req);
@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const {
       report_type = "both",
-      property_types = ["Condo", "Co-op", "Condop", "Townhouse"],
+      property_types = [],
       borough,
       neighborhoods,
       period,
@@ -29,6 +29,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (!Array.isArray(property_types) || property_types.some((pt: unknown) => typeof pt !== "string" || !MARKET_REPORT_PROPERTY_TYPES.includes(pt))) {
+      return NextResponse.json({ error: "Choose a supported property type for this market report" }, { status: 400 });
+    }
+
     const report = await generateMarketReport({
       report_type,
       property_types,
@@ -37,19 +41,11 @@ export async function POST(req: NextRequest) {
       period: period || undefined,
     });
 
-    // Reports/CMA Tier A P0 — AuditEvent for AI narrative generation.
-    // NY DOS 19 NYCRR §175.25 advertising-substantiation: every
-    // brokerage-attributable narrative must be auditable. The event
-    // records prompt_hash + response_hash + char counts + model so the
-    // exact text emitted on a given date is verifiable, without storing
-    // raw prompts/responses (which can carry market data we don't need
-    // to retain at the audit layer).
-    //
-    // Best-effort write — failure must not break report generation.
+    // Preserve auditable response hashes and provenance, without raw listing data or external prompts.
     await prisma.auditEvent
       .create({
         data: {
-          action: "ai_narrative_generated",
+          action: "market_report_generated",
           entity_type: "market_report",
           // Use the report's generated_at timestamp as a stable key for
           // the row (no DB persistence of the report itself yet).
@@ -63,6 +59,7 @@ export async function POST(req: NextRequest) {
             neighborhoods: neighborhoods || null,
             period: report.period,
             total_listings: report.total_listings,
+            generation_method: report.generation_method,
             ai_meta: {
               ...report.ai_meta,
             },

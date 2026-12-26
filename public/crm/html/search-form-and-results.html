@@ -4754,7 +4754,7 @@
                                 <div class="bg-white p-3 rounded-lg border border-gray-100">
                                     <p class="font-semibold text-gray-700 mb-2 text-xs">Price vs Original</p>
                                     <div class="space-y-1 text-xs">
-                                        <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceChangeDirection" data-value="decrease" type="checkbox" class="w-3 h-3"> Any Reduction</label>
+                                        <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="gt:0" type="checkbox" class="w-3 h-3" title="Current asking price below the original asking price"> Any Reduction</label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="ge:5" type="checkbox" class="w-3 h-3"> 5%+ Below</label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="ge:10" type="checkbox" class="w-3 h-3"> 10%+ Below</label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="ge:20" type="checkbox" class="w-3 h-3"> 20%+ Below</label>
@@ -5839,10 +5839,10 @@
                                             <div id="compSubjectNeighborhoodTags" class="flex flex-wrap gap-1 mt-1.5"></div>
                                         </div>
                                         <div><label class="block text-gray-600 mb-1">Bedrooms</label><input type="number" id="compSubjectBeds" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs"></div>
-                                        <div><label class="block text-gray-600 mb-1">Bathrooms</label><input type="number" id="compSubjectBaths" min="0" step="0.5" class="w-full border rounded px-2 py-1.5 text-xs"></div>
+                                        <div><label class="block text-gray-600 mb-1">Bathrooms</label><input type="number" id="compSubjectBaths" min="0" step="0.25" class="w-full border rounded px-2 py-1.5 text-xs"></div>
                                         <div><label class="block text-gray-600 mb-1">Square feet</label><input type="number" id="compSubjectSqft" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs"></div>
                                         <div><label class="block text-gray-600 mb-1">Floor</label><input type="number" id="compSubjectFloor" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs"></div>
-                                        <div><label class="block text-gray-600 mb-1">Monthlies ($/mo: maintenance or CC + taxes)</label><input type="number" id="compSubjectMonthly" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs" title="Live Cotality AssociationFee plus TaxAnnualAmount / 12"></div>
+                                        <div><label class="block text-gray-600 mb-1" data-label-sale="Monthlies ($/mo: maintenance or CC + taxes)" data-label-rent="Subject monthly rent ($/mo)">Monthlies ($/mo: maintenance or CC + taxes)</label><input type="number" id="compSubjectMonthly" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs" title="Sale carrying costs, or monthly rent for a rental subject"></div>
                                         <div class="col-span-2">
                                             <label class="block text-gray-600 mb-1">Ownership (Cotality CommonInterest)</label>
                                             <select id="compSubjectOwnership" class="w-full border rounded px-2 py-1.5 text-xs">
@@ -5902,8 +5902,8 @@
                                             </select>
                                         </div>
                                         <div>
-                                            <label class="block text-sm font-medium text-gray-700 mb-1">Monthlies</label>
-                                            <select id="compMonthlyTolerance" class="w-full border rounded-lg px-3 py-2 text-sm" title="Maintenance or common charges plus taxes per month (live Cotality AssociationFee + TaxAnnualAmount / 12), applied by Mallan to the live results">
+                                            <label class="block text-sm font-medium text-gray-700 mb-1" data-label-sale="Monthlies" data-label-rent="Monthly rent">Monthlies</label>
+                                            <select id="compMonthlyTolerance" class="w-full border rounded-lg px-3 py-2 text-sm" title="Sale: maintenance or common charges plus taxes. Rental: monthly asking rent or reported closed rent, according to status.">
                                                 <option value="any">Any</option>
                                                 <option value="25">Within 25% of subject</option>
                                                 <option value="50" selected>Within 50% of subject</option>

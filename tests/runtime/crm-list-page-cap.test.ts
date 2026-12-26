@@ -215,30 +215,53 @@ describe('PR-CRM.4 — clients GET enforces the [1, 200] cap at runtime', () => 
   });
 });
 
+// The sale identity read is intentionally not paginated: duplicate suppression
+// must precede the capped page and its total. It cannot broaden the request scope.
+function saleGridPageArgs() {
+  expect(listingFindMany).toHaveBeenCalledTimes(2);
+  const identity = listingFindMany.mock.calls[0][0];
+  const page = listingFindMany.mock.calls[1][0];
+  expect(identity.select).toEqual({ listing_id: true, raw_data: true });
+  expect(identity.where.AND[0]).toEqual(page.where);
+  expect(identity.where.AND[1]).toMatchObject({ mls_id: null, listing_id: { startsWith: 'SL-' } });
+  expect(listingCount).toHaveBeenCalledWith({ where: page.where });
+  return page;
+}
+
 describe('PR-CRM.4 — listings GET enforces the [1, 200] cap at runtime', () => {
   beforeEach(() => clearAll());
 
   it('?limit=99999 is capped to 200', async () => {
     const req = makeGetRequest('http://localhost/api/crm/listings?limit=99999');
     await listingsGET(req);
-    expect(listingFindMany).toHaveBeenCalledTimes(1);
-    const firstArg = listingFindMany.mock.calls[0][0] as { take: number };
-    expect(firstArg.take).toBe(200);
+    const page = saleGridPageArgs();
+    expect(page.take).toBe(200);
   });
 
   it('?limit=50 passes through unchanged', async () => {
     const req = makeGetRequest('http://localhost/api/crm/listings?limit=50');
     await listingsGET(req);
-    const firstArg = listingFindMany.mock.calls[0][0] as { take: number };
-    expect(firstArg.take).toBe(50);
+    const page = saleGridPageArgs();
+    expect(page.take).toBe(50);
   });
 
   it('?limit=abc falls back to safe default + does not pass NaN to Prisma', async () => {
     const req = makeGetRequest('http://localhost/api/crm/listings?limit=abc');
     await listingsGET(req);
-    const firstArg = listingFindMany.mock.calls[0][0] as { take: number };
-    expect(firstArg.take).toBe(50);
-    expect(Number.isNaN(firstArg.take)).toBe(false);
+    const page = saleGridPageArgs();
+    expect(page.take).toBe(50);
+    expect(Number.isNaN(page.take)).toBe(false);
+  });
+
+  it('rental-only requests use one capped rental page, not the sale identity preflight', async () => {
+    const req = makeGetRequest('http://localhost/api/crm/listings?type=rent&status=Active&limit=99999');
+    await listingsGET(req);
+    expect(listingFindMany).toHaveBeenCalledTimes(1);
+    const page = listingFindMany.mock.calls[0][0];
+    expect(page.where).toMatchObject({ listing_type: 'rent', status: 'Active' });
+    expect(page.take).toBe(200);
+    expect(page.select.listing_media).toBeDefined();
+    expect(listingCount).toHaveBeenCalledWith({ where: page.where });
   });
 });
 
@@ -259,8 +282,8 @@ describe('PR-CRM.4 — pre-existing behavior is preserved', () => {
   it('listings route still honors ?type and ?status filters', async () => {
     const req = makeGetRequest('http://localhost/api/crm/listings?type=sale&status=Active&limit=50');
     await listingsGET(req);
-    const firstArg = listingFindMany.mock.calls[0][0] as unknown as { where: Record<string, unknown> };
-    expect(firstArg.where.listing_type).toBe('sale');
-    expect(firstArg.where.status).toBe('Active');
+    const page = saleGridPageArgs();
+    expect(page.where.listing_type).toBe('sale');
+    expect(page.where.status).toBe('Active');
   });
 });

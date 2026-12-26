@@ -49,6 +49,9 @@
     if (profile) { for (var k in profile) if (Object.prototype.hasOwnProperty.call(profile, k)) fields[k] = profile[k]; }
     return {
       listingId: listingId,
+      campaignStyle: profile ? 'investor' : 'sale',
+      listingSide: null,
+      previewSeq: 0,
       step: 1,
       fields: fields,
       previewHtml: '',
@@ -113,7 +116,7 @@
         '<div class="flex items-center justify-between px-5 py-3 border-b bg-gray-50">' +
           '<div class="flex items-center gap-2">' +
             '<i class="fas fa-paper-plane text-amber-600"></i>' +
-            '<h2 class="font-bold text-sm">Eblast Investors — <span class="text-gray-500">' + esc(state.listingId) + '</span></h2>' +
+            '<h2 class="font-bold text-sm"><span id="lcCampaignTitle">Listing Eblast</span> — <span class="text-gray-500">' + esc(state.listingId) + '</span></h2>' +
           '</div>' +
           '<button onclick="closeListingCampaign()" class="text-gray-400 hover:text-gray-700"><i class="fas fa-times"></i></button>' +
         '</div>' +
@@ -145,6 +148,8 @@
     var steps = document.getElementById('lcSteps');
     var body = document.getElementById('lcBody');
     if (!steps || !body) return;
+    var title = document.getElementById('lcCampaignTitle');
+    if (title) title.textContent = state.listingSide === 'rent' ? 'Rental Eblast' : state.campaignStyle === 'investor' ? 'Investor Eblast' : 'Sale Eblast';
     steps.innerHTML = stepBar();
     if (state.step === 1) body.innerHTML = renderCompose();
     else if (state.step === 2) body.innerHTML = renderRecipients();
@@ -162,20 +167,18 @@
 
   function renderCompose() {
     var s = state.listingSummary;
+    var rental = state.listingSide === 'rent', investor = !rental && state.campaignStyle === 'investor';
     return errorBanner() +
       '<div class="grid grid-cols-2 gap-4">' +
         '<div class="space-y-2">' +
-          field('Subject', 'subject', 'Investment Opportunity — …') +
-          field('Headline', 'headline', 'Tenant-Occupied Manhattan Investment Opportunity') +
-          field('Intro', 'intro', 'A rare chance to acquire an income-producing residence…', 'textarea') +
-          field('Key benefit bullets (one per line)', 'bullets', 'Existing rental income from closing\n1031-eligible replacement property', 'textarea') +
-          field('Purchase structure (building-specific)', 'purchaseStructure', 'Ownership structure, board process, Right of First Refusal / waiver terms — specific to this building', 'textarea') +
-          field('Location blurb', 'location', 'Turtle Bay / Midtown East…', 'textarea') +
-          '<div class="grid grid-cols-3 gap-2">' +
-            '<div>' + field('Maintenance', 'maintenance', '$1,748.65/mo') + '</div>' +
-            '<div>' + field('Current rent', 'currentRent', '$4,305/mo') + '</div>' +
-            '<div>' + field('Lease expires', 'leaseExpiration', 'Aug 14, 2027') + '</div>' +
-          '</div>' +
+          (state.listingSide === 'sale' ? '<label class="block text-[11px] font-semibold text-gray-600">Campaign type<select class="w-full border rounded px-2 py-1 text-xs" onchange="window._lcSetStyle(this.value)"><option value="sale"' + (!investor ? ' selected' : '') + '>Property for sale</option><option value="investor"' + (investor ? ' selected' : '') + '>Investor / 1031</option></select></label>' : '') +
+          field('Subject', 'subject', rental ? 'Rental Listing — …' : investor ? 'Investment Opportunity — …' : 'Property for Sale — …') +
+          field('Headline', 'headline', rental ? 'Available rental' : investor ? 'Investment opportunity' : 'Property details') +
+          field('Intro', 'intro', rental ? 'Describe the rental and availability…' : 'Describe the property…', 'textarea') +
+          field('Key benefit bullets (one per line)', 'bullets', 'Verified property features and benefits', 'textarea') +
+          (!rental ? field('Purchase structure (building-specific)', 'purchaseStructure', 'Ownership structure, board process, or building-specific terms', 'textarea') : '') +
+          field('Location blurb', 'location', 'Neighborhood and building features…', 'textarea') +
+          (!rental ? '<div class="grid grid-cols-3 gap-2">' + '<div>' + field('Maintenance', 'maintenance', '$/mo') + '</div>' + (investor ? '<div>' + field('Current rent', 'currentRent', '$/mo') + '</div><div>' + field('Lease expires', 'leaseExpiration', 'Date') + '</div>' : '') + '</div>' : '') +
           '<p class="text-[10px] text-gray-400 mt-1">Sender is your signed-in agent identity (from your account) — not editable here.</p>' +
           '<button onclick="window._lcUpdatePreview()" class="mt-1 px-3 py-1.5 bg-gray-800 text-white rounded text-xs"><i class="fas fa-sync mr-1"></i>Update preview</button>' +
         '</div>' +
@@ -204,34 +207,53 @@
     return {
       listing_id: state.listingId,
       mode: mode,
+      campaign_style: state.campaignStyle,
       subject: f.subject || undefined,
       headline: f.headline || undefined,
       intro: f.intro || undefined,
       benefitBullets: bullets.length ? bullets : undefined,
-      purchaseStructure: f.purchaseStructure || undefined,
+      purchaseStructure: state.listingSide !== 'rent' ? f.purchaseStructure || undefined : undefined,
       locationBlurb: f.location || undefined,
-      maintenance: f.maintenance || undefined,
-      currentRent: f.currentRent || undefined,
-      leaseExpiration: f.leaseExpiration || undefined,
+      maintenance: state.listingSide !== 'rent' ? f.maintenance || undefined : undefined,
+      currentRent: state.listingSide !== 'rent' && state.campaignStyle === 'investor' ? f.currentRent || undefined : undefined,
+      leaseExpiration: state.listingSide !== 'rent' && state.campaignStyle === 'investor' ? f.leaseExpiration || undefined : undefined,
       // Sender identity is intentionally NOT sent — the server derives it from the
       // authenticated agent and ignores any body identity fields.
     };
   }
 
-  function loadPreview() {
+  function loadPreview(nextStep) {
+    if (!state) return;
     if (state.step === 1) collectFields();
-    state.error = '';
-    postJson('/api/crm/listing-campaigns', bodyFromFields('preview')).then(function (data) {
-      state.previewHtml = data.html || '';
-      state.listingSummary = data.listing || null;
+    var campaign = state, run = ++campaign.previewSeq;
+    campaign.error = ''; campaign.previewHtml = '';
+    var request = bodyFromFields('preview'), sentFields = JSON.stringify(request);
+    postJson('/api/crm/listing-campaigns', request).then(function (data) {
+      if (state !== campaign || run !== campaign.previewSeq) return;
+      if (campaign.step === 1) collectFields();
+      if (JSON.stringify(bodyFromFields('preview')) !== sentFields) {
+        campaign.error = 'The compose fields changed while the preview was loading. Update the preview to reflect your latest edits.';
+        render(); return;
+      }
+      // Authoritative side from the stored listing, not a guessed ID prefix or UI state.
+      campaign.listingSummary = data.listing || null;
+      if (campaign.listingSummary) {
+        campaign.listingSide = campaign.listingSummary.listing_type;
+        campaign.campaignStyle = campaign.listingSummary.campaign_style || campaign.campaignStyle;
+      }
+      campaign.previewHtml = data.html || '';
+      if (nextStep === 2 && campaign.previewHtml) campaign.step = 2;
       render();
     }).catch(function (e) {
-      state.error = e.message; state.previewHtml = ''; render();
+      if (state !== campaign || run !== campaign.previewSeq) return;
+      campaign.error = e.message; campaign.previewHtml = ''; render();
     });
   }
-  window._lcUpdatePreview = loadPreview;
+  window._lcUpdatePreview = function () { loadPreview(); };
+  window._lcSetStyle = function (value) { if (!state || state.listingSide !== 'sale') return; collectFields(); state.campaignStyle = value === 'investor' ? 'investor' : 'sale'; loadPreview(); };
 
-  window._lcGoRecipients = function () { collectFields(); state.step = 2; state.error = ''; render(); };
+  // Re-preview the current edited values before advancing; the preview must match the send body.
+  window._lcGoRecipients = function () { loadPreview(2); };
 
   // ─── Step 2: recipients upload + review ───────────────────────────────────
   function renderRecipients() {

@@ -2909,6 +2909,8 @@
             // Hide selection page
             document.getElementById('comparablesSelectionPage').style.display = 'none';
 
+            // Exactly one standalone comparable method is visible.
+            document.querySelectorAll('.comparables-page').forEach(function(page) { page.style.display = 'none'; });
             // Show the selected page
             if (method === 'property') {
                 document.getElementById('subjectPropertyPage').style.display = 'block';

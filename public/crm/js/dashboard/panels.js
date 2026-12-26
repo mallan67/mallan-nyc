@@ -9284,29 +9284,38 @@ var Panels = (function () {
     CRM.setPanelTitle('My Listings');
     var c = _container(); c.innerHTML = UI.loading();
 
-    // Load from BOTH DB (all statuses including closed/expired) AND past deals
+    // The API caps each page at 200. Complete the authorized list before merging history.
+    function fetchPage(offset, accumulated) {
+      return MallanAPI.listings.list({ limit: 200, offset: offset }).then(function(res) {
+        var page = res.listings || [], combined = accumulated.concat(page);
+        return page.length && combined.length < Number(res.total || 0) ? fetchPage(offset + page.length, combined) : { listings: combined };
+      });
+    }
     Promise.all([
-      MallanAPI.listings.list({ limit: 500 }).catch(function () { return { listings: [] }; }),
+      fetchPage(0, []),
       MallanAPI._fetch('/api/crm/past-deals?limit=200').catch(function () { return { deals: [] }; }),
     ]).then(function (r) {
       var dbListings = r[0].listings || [];
       var pastDeals = r[1].deals || [];
 
       // Merge: DB listings are primary, past deals fill in closed/sold/rented history
-      var seenIds = {};
+      var seenIds = Object.create(null);
       _myListingsData = [];
 
       dbListings.forEach(function (l) {
-        var lid = l.id || l.listing_id;
-        if (lid) seenIds[lid] = true;
+        // Internal DB ids and RLS ListingIds are distinct namespaces. The verified
+        // provider link of a local listing also identifies its returned history.
+        var ids = [l.listing_id, l.linked_rls_id, /^RLS\d+$/i.test(String(l.mls_id || '')) ? l.mls_id : null].filter(Boolean).map(function(x) { return String(x).toUpperCase(); });
+        if (ids.some(function(id) { return seenIds[id]; })) return;
+        ids.forEach(function(id) { seenIds[id] = true; });
         _myListingsData.push(l);
       });
 
       // Add past deals that aren't already in DB listings
       pastDeals.forEach(function (d) {
-        var lid = d.trestle_listing_id || d.id;
-        if (lid && seenIds[lid]) return;
-        if (lid) seenIds[lid] = true;
+        var lid = d.trestle_listing_id ? String(d.trestle_listing_id).toUpperCase() : 'PD-' + String(d.id);
+        if (seenIds[lid]) return;
+        seenIds[lid] = true;
         var addr = d.street || d.address || d.property_address || 'Past Deal';
         if (d.unit) addr += ', #' + d.unit;
         _myListingsData.push({
@@ -9335,7 +9344,7 @@ var Panels = (function () {
       var now = new Date();
       _myListingsData.forEach(function (l) {
         var dom = l.cumulative_dom || l.days_on_market || 0;
-        var hasPhotos = (l.photos && l.photos.length > 0) || (l.Media && l.Media.length > 0);
+        var hasPhotos = (l.media && l.media.some(function(m) { return (m.mediaType || m.MediaType || m.MediaCategory) === 'Photo'; })) || (l.photos && l.photos.length > 0) || (l.Media && l.Media.length > 0);
         l._isStale = dom > 60 && (l.status === 'Active' || l.status === 'active');
         l._noPhotos = !hasPhotos;
         l._isFeatured = l.featuredFlag || l.featured;
@@ -9354,7 +9363,7 @@ var Panels = (function () {
         // Listing type: listing_type is "sale" or "rent", property_type for rentals is "ResidentialLease"
         var lt = (l.listing_type || '').toLowerCase();
         var pt = (l.property_type || l.PropertySubType || '').toLowerCase();
-        l._isRental = lt === 'rent' || pt === 'residentiallease' || pt.indexOf('rent') !== -1 || pt.indexOf('lease') !== -1;
+        l._isRental = lt === 'rent' || lt === 'rental' || (!lt && (pt === 'residentiallease' || pt.indexOf('rent') !== -1 || pt.indexOf('lease') !== -1));
       });
 
       _renderMyListings(c);
@@ -9386,41 +9395,22 @@ var Panels = (function () {
     var statusCounts = {};
     var statuses = ['Draft', 'Active', 'Pending', 'ActiveUnderContract', 'Closed', 'ComingSoon', 'Hold', 'Withdrawn', 'Expired', 'Canceled'];
     statuses.forEach(function (s) { statusCounts[s] = typeListings.filter(function (l) { return l.status === s; }).length; });
-    // Include localStorage browser drafts in Draft count — suppress if DB has the listing
-    try {
-      var _ldRaw = localStorage.getItem('mallan_draft_sale');
-      if (_ldRaw) {
-        var _ld = JSON.parse(_ldRaw);
-        var _ldId = _ld && (_ld._saleEditListingId || _ld._listingId || '');
-        var _ldDbIdMatch = _ldId && typeListings.some(function (l) { return l.listing_id === _ldId || l.id === _ldId; });
-        // Address-based match for legacy drafts saved before listing_id was attached
-        var _ldStreet = (_ld && (_ld.saleStreetAddress || _ld.saleUnparsedAddress || '')).toString().trim().toLowerCase();
-        var _ldUnit = (_ld && (_ld.saleUnitNumber || '')).toString().trim().toLowerCase().replace(/[\s-]/g, '');
-        var _ldDbAddrMatch = false;
-        // Require BOTH street AND unit present in the draft before treating an
-        // address+unit DB match as proof the draft is stale. A draft with only
-        // the building street and no unit could otherwise be wrongly auto-
-        // cleared just because another unit at the same building exists.
-        if (_ldStreet && _ldUnit) {
-          _ldDbAddrMatch = typeListings.some(function (l) {
-            var addr = l.address || {};
-            var dbStreet = (addr.UnparsedAddress || ((addr.StreetNumber || '') + ' ' + (addr.StreetDirPrefix || '') + ' ' + (addr.StreetName || '') + ' ' + (addr.StreetSuffix || ''))).toString().trim().toLowerCase().replace(/\s+/g, ' ');
-            var dbUnit = (addr.UnitNumber || '').toString().trim().toLowerCase().replace(/[\s-]/g, '');
-            var streetMatch = dbStreet && (dbStreet.indexOf(_ldStreet.replace(/\s+/g, ' ')) >= 0 || _ldStreet.indexOf(dbStreet) >= 0);
-            var unitMatch = dbUnit && dbUnit === _ldUnit;
-            return streetMatch && unitMatch;
+    // A browser draft is not proof of a second listing. Only count an unlinked
+    // sale draft on the sale tab; never erase unsaved work from this read view.
+    var localSaleDraft = null, existingDraftListing = false;
+    if (typeTab === 'sale') {
+      try {
+        var rawDraft = localStorage.getItem('mallan_draft_sale');
+        if (rawDraft) {
+          localSaleDraft = JSON.parse(rawDraft);
+          var draftId = localSaleDraft && (localSaleDraft._saleEditListingId || localSaleDraft._listingId);
+          existingDraftListing = !!draftId && typeListings.some(function(l) {
+            return String(l.listing_id) === String(draftId) || String(l.id) === String(draftId);
           });
+          if (localSaleDraft && localSaleDraft._savedAt && !existingDraftListing) statusCounts.Draft = (statusCounts.Draft || 0) + 1;
         }
-        var _ldDbMatch = _ldDbIdMatch || _ldDbAddrMatch;
-        // Auto-clear the stale localStorage draft so it stops re-appearing
-        if (_ldDbMatch) {
-          try { localStorage.removeItem('mallan_draft_sale'); } catch (e) {}
-        }
-        if (!_ldDbMatch && _ld && _ld._savedAt && (Date.now() - new Date(_ld._savedAt).getTime()) < 604800000) {
-          statusCounts['Draft'] = (statusCounts['Draft'] || 0) + 1;
-        }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
     // Expiring listings
     var expiringSoon = [];
@@ -9504,42 +9494,14 @@ var Panels = (function () {
       html += '</div></div>';
     }
 
-    // LocalStorage draft recovery — inject as table row in Draft/All tabs
-    // Suppress + auto-clear if a matching DB listing already exists (by listing_id OR address+unit)
+    // Browser drafts remain recoverable until the agent explicitly discards
+    // or successfully saves them. A street/unit match is not listing identity.
     var _localDraftRow = '';
-    if (statusTab === 'Draft' || statusTab === 'all') {
-      try {
-        var localDraftRaw = localStorage.getItem('mallan_draft_sale');
-        if (localDraftRaw) {
-          var localDraft = JSON.parse(localDraftRaw);
-          var _draftListingId = localDraft && (localDraft._saleEditListingId || localDraft._listingId || '');
-          var _dbHasIdMatch = _draftListingId && filtered.some(function (l) { return l.listing_id === _draftListingId || l.id === _draftListingId; });
-          // Address-based match for legacy drafts saved before listing_id was attached
-          var _draftStreet = (localDraft && (localDraft.saleStreetAddress || localDraft.saleUnparsedAddress || '')).toString().trim().toLowerCase();
-          var _draftUnit = (localDraft && (localDraft.saleUnitNumber || '')).toString().trim().toLowerCase().replace(/[\s-]/g, '');
-          var _dbHasAddrMatch = false;
-          // Require BOTH street AND unit present in the draft (see count-block
-          // comment above) — empty draft unit must NOT collapse to "matches any
-          // unit at this building" or a new-listing draft would be wrongly
-          // cleared just because another unit at the same address exists.
-          if (_draftStreet && _draftUnit) {
-            _dbHasAddrMatch = filtered.some(function (l) {
-              var addr = l.address || {};
-              var dbStreet = (addr.UnparsedAddress || ((addr.StreetNumber || '') + ' ' + (addr.StreetDirPrefix || '') + ' ' + (addr.StreetName || '') + ' ' + (addr.StreetSuffix || ''))).toString().trim().toLowerCase().replace(/\s+/g, ' ');
-              var dbUnit = (addr.UnitNumber || '').toString().trim().toLowerCase().replace(/[\s-]/g, '');
-              var streetMatch = dbStreet && (dbStreet.indexOf(_draftStreet.replace(/\s+/g, ' ')) >= 0 || _draftStreet.indexOf(dbStreet) >= 0);
-              var unitMatch = dbUnit && dbUnit === _draftUnit;
-              return streetMatch && unitMatch;
-            });
-          }
-          var _dbHasMatch = _dbHasIdMatch || _dbHasAddrMatch;
-          // Auto-clear the stale localStorage draft so it stops re-appearing
-          if (_dbHasMatch) {
-            try { localStorage.removeItem('mallan_draft_sale'); } catch (e) {}
-          }
-          if (!_dbHasMatch && localDraft && localDraft._savedAt) {
-            var draftAge = Date.now() - new Date(localDraft._savedAt).getTime();
-            if (draftAge < 7 * 24 * 60 * 60 * 1000) {
+    if (typeTab === 'sale' && localSaleDraft && localSaleDraft._savedAt) {
+      var localDraft = localSaleDraft;
+      if (existingDraftListing) {
+        html += '<div class="p-2 rounded bg-amber-50 text-xs flex justify-between"><span>Unsaved sale draft edits are available.</span><button class="font-semibold" onclick="window.open(\'/crm/sale-listing?restore=local\',\'_blank\')">Resume draft</button></div>';
+      } else if (statusTab === 'Draft' || statusTab === 'all') {
               var draftAddr = localDraft.saleStreetAddress || localDraft.saleUnparsedAddress || localDraft.saleBuildingSearch || localDraft.unparsedAddress || 'Untitled';
               var draftUnit = localDraft.saleUnitNumber || '';
               if (draftUnit) draftAddr += ', #' + draftUnit;
@@ -9557,10 +9519,8 @@ var Panels = (function () {
                 '<button class="btn btn-sm btn-gold" onclick="window.open(\'/crm/sale-listing?restore=local\',\'_blank\')" title="Continue editing this draft"><i class="fas fa-edit"></i></button>' +
                 '<button class="btn btn-sm btn-outline text-red-500" onclick="if(confirm(\'Discard this unsaved draft?\')){localStorage.removeItem(\'mallan_draft_sale\');Panels.myListings();}" title="Discard draft"><i class="fas fa-trash"></i></button>' +
                 '</div></td></tr>';
-            }
-          }
-        }
-      } catch (e) { /* localStorage unavailable */ }
+
+      }
     }
 
     // Listing table
@@ -9573,7 +9533,7 @@ var Panels = (function () {
       html += '<div class="data-table"><div style="overflow-x:auto"><table class="w-full"><thead class="bg-gray-50 text-xs"><tr>' +
         '<th class="text-left px-3 py-2">Address</th>' +
         '<th class="text-left px-3 py-2">Type</th>' +
-        '<th class="text-left px-3 py-2">Price</th>' +
+        '<th class="text-left px-3 py-2">' + (typeTab === 'rental' ? 'Rent/mo' : 'Price') + '</th>' +
         '<th class="text-left px-3 py-2">Status</th>' +
         '<th class="text-left px-3 py-2">DOM</th>' +
         '<th class="text-left px-3 py-2">Expiry</th>' +
@@ -9601,9 +9561,9 @@ var Panels = (function () {
         }
 
         html += '<tr class="border-b hover:bg-gray-50 cursor-pointer" onclick="Router.navigate(\'/workspace/listing/' + E(lid) + '/overview\')">' +
-          '<td class="px-3 py-2"><p class="text-sm font-medium text-gray-900">' + E(addr) + '</p></td>' +
+          '<td class="px-3 py-2"><p class="text-sm font-medium text-gray-900">' + E(addr) + '</p>' + (l.linked_rls_id ? '<p class="text-[10px] text-gray-500">Linked RLS: ' + E(l.linked_rls_id) + '</p>' : '') + '</td>' +
           '<td class="px-3 py-2 text-xs text-gray-500">' + E(l._isRental ? 'Rental' : 'Sale') + '</td>' +
-          '<td class="px-3 py-2 text-sm font-semibold">' + $(price) + '</td>' +
+          '<td class="px-3 py-2 text-sm font-semibold">' + $(price) + (l._isRental ? '/mo' : '') + (l.status === 'Closed' && !l._fromPastDeals ? '<div class="text-[10px] font-normal text-gray-500">Last asking price</div>' : '') + '</td>' +
           '<td class="px-3 py-2">' + UI.statusBadge(l.status || 'Active') + '</td>' +
           '<td class="px-3 py-2 text-xs text-gray-600">' + dom + '</td>' +
           '<td class="px-3 py-2">' + expiryHtml + '</td>' +
@@ -9616,9 +9576,9 @@ var Panels = (function () {
             (l._fromPastDeals
               ? '<button class="btn btn-sm btn-outline" onclick="Panels._editPastDeal(\'' + E(l._pastDealId || l.id) + '\')" title="Edit Past Deal"><i class="fas fa-edit"></i></button>' +
                 '<button class="btn btn-sm btn-outline text-red-500 hover:text-red-700" onclick="Panels._deletePastDeal(\'' + E(l._pastDealId || l.id) + '\')" title="Delete Past Deal"><i class="fas fa-trash"></i></button>'
-              : '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(l.listing_id || lid) + '\')" title="Eblast investors — create the investor / 1031 marketing email from this listing"><i class="fas fa-paper-plane mr-1"></i>Eblast Investors</button>' +
-                '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + (l._isRental ? 'rental' : 'sale') + '-listing?id=' + E(lid) + '\',\'_blank\')" title="Edit Listing"><i class="fas fa-edit"></i></button>' +
-                '<button class="btn btn-sm btn-outline" onclick="Panels._addOpenHouse(\'' + E(lid) + '\',\'' + E(addr) + '\')" title="Add Open House"><i class="fas fa-door-open"></i></button>' +
+              : '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(l.listing_id || lid) + '\')" title="Create a listing email campaign"><i class="fas fa-paper-plane mr-1"></i>' + (l._isRental ? 'Eblast Rental' : 'Eblast Sale') + '</button>' +
+                (!l.mls_id ? '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + (l._isRental ? 'rental' : 'sale') + '-listing?id=' + E(lid) + '\',\'_blank\')" title="Edit Listing"><i class="fas fa-edit"></i></button>' +
+                '<button class="btn btn-sm btn-outline" onclick="Panels._addOpenHouse(\'' + E(lid) + '\',\'' + E(addr) + '\')" title="Add Open House"><i class="fas fa-door-open"></i></button>' : '<span class="text-xs text-gray-500 self-center">RLS return copy</span>') +
                 (!l.mls_id ? '<button class="btn btn-sm btn-outline text-red-500 hover:text-red-700" onclick="Panels._deleteListing(\'' + E(lid) + '\',\'' + E(addr) + '\')" title="Withdraw Listing"><i class="fas fa-trash"></i></button>' : '')) +
           '</div></td>' +
         '</tr>';

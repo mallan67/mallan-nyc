@@ -48,6 +48,32 @@
                 }
             } catch(e) {}
 
+            // The brokerage dashboard opens the existing standalone search modes
+            // using ?tab=. Honor the explicit launch over this tab's saved mode.
+            var launch = new URLSearchParams(window.location.search);
+            var requestedTab = launch.get('tab') || '';
+            var form = /^(sale|rental|building)-(basic|advanced)$/.exec(requestedTab);
+            var methods = { 'comps-address': 'property', 'comps-building': 'building', 'comps-general': 'general' };
+            if (form) {
+                toggleSearchType('general'); toggleSearchMode(form[2]); toggleSearchTab(form[1] === 'rental' ? 'rent' : form[1]);
+            } else if (methods[requestedTab]) {
+                var launchSide = launch.get('cmaSide') === 'rent' ? 'rent' : 'sale';
+                toggleSearchType('comparables'); toggleCompSaleRent(launchSide); openCompPage(methods[requestedTab]);
+                var clientId = launch.get('clientContext');
+                if (clientId && methods[requestedTab] === 'property' && typeof MallanAPI !== 'undefined') {
+                    // Read the authorized client's existing property, not a fabricated subject
+                    // or an address in the URL. The agent chooses/looks up the actual listing.
+                    MallanAPI.clients.get(clientId).then(function(client) {
+                        if (compSide() !== launchSide) return;
+                        var address = document.getElementById('compPropertyAddress'), unit = document.getElementById('compPropertyUnit');
+                        if (address && !address.value && client && client.property_address) {
+                            address.value = String(client.property_address);
+                            if (unit && !unit.value && client.unit_number) unit.value = String(client.unit_number);
+                        }
+                    }).catch(function() { /* The standalone subject remains available for manual entry. */ });
+                }
+            }
+
         } else if (route === 'detail' && routeParam) {
             // ── STANDALONE DETAIL PAGE ──
             // Opened in a new tab — show only the listing detail

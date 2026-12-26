@@ -8090,7 +8090,7 @@ function toggleSection(header) {
                                 <div class="bg-white p-3 rounded-lg border border-gray-100">
                                     <p class="font-semibold text-gray-700 mb-2 text-xs">Price vs Original</p>
                                     <div class="space-y-1 text-xs">
-                                        <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceChangeDirection" data-value="decrease" type="checkbox" class="w-3 h-3"> Any Reduction</label>
+                                        <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="gt:0" type="checkbox" class="w-3 h-3" title="Current asking price below the original asking price"> Any Reduction</label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="ge:5" type="checkbox" class="w-3 h-3"> 5%+ Below</label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="ge:10" type="checkbox" class="w-3 h-3"> 10%+ Below</label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input data-field="PriceBelowOriginalPct" data-value="ge:20" type="checkbox" class="w-3 h-3"> 20%+ Below</label>
@@ -9175,10 +9175,10 @@ function toggleSection(header) {
                                             <div id="compSubjectNeighborhoodTags" class="flex flex-wrap gap-1 mt-1.5"></div>
                                         </div>
                                         <div><label class="block text-gray-600 mb-1">Bedrooms</label><input type="number" id="compSubjectBeds" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs"></div>
-                                        <div><label class="block text-gray-600 mb-1">Bathrooms</label><input type="number" id="compSubjectBaths" min="0" step="0.5" class="w-full border rounded px-2 py-1.5 text-xs"></div>
+                                        <div><label class="block text-gray-600 mb-1">Bathrooms</label><input type="number" id="compSubjectBaths" min="0" step="0.25" class="w-full border rounded px-2 py-1.5 text-xs"></div>
                                         <div><label class="block text-gray-600 mb-1">Square feet</label><input type="number" id="compSubjectSqft" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs"></div>
                                         <div><label class="block text-gray-600 mb-1">Floor</label><input type="number" id="compSubjectFloor" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs"></div>
-                                        <div><label class="block text-gray-600 mb-1">Monthlies ($/mo: maintenance or CC + taxes)</label><input type="number" id="compSubjectMonthly" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs" title="Live Cotality AssociationFee plus TaxAnnualAmount / 12"></div>
+                                        <div><label class="block text-gray-600 mb-1" data-label-sale="Monthlies ($/mo: maintenance or CC + taxes)" data-label-rent="Subject monthly rent ($/mo)">Monthlies ($/mo: maintenance or CC + taxes)</label><input type="number" id="compSubjectMonthly" min="0" step="1" class="w-full border rounded px-2 py-1.5 text-xs" title="Sale carrying costs, or monthly rent for a rental subject"></div>
                                         <div class="col-span-2">
                                             <label class="block text-gray-600 mb-1">Ownership (Cotality CommonInterest)</label>
                                             <select id="compSubjectOwnership" class="w-full border rounded px-2 py-1.5 text-xs">
@@ -9238,8 +9238,8 @@ function toggleSection(header) {
                                             </select>
                                         </div>
                                         <div>
-                                            <label class="block text-sm font-medium text-gray-700 mb-1">Monthlies</label>
-                                            <select id="compMonthlyTolerance" class="w-full border rounded-lg px-3 py-2 text-sm" title="Maintenance or common charges plus taxes per month (live Cotality AssociationFee + TaxAnnualAmount / 12), applied by Mallan to the live results">
+                                            <label class="block text-sm font-medium text-gray-700 mb-1" data-label-sale="Monthlies" data-label-rent="Monthly rent">Monthlies</label>
+                                            <select id="compMonthlyTolerance" class="w-full border rounded-lg px-3 py-2 text-sm" title="Sale: maintenance or common charges plus taxes. Rental: monthly asking rent or reported closed rent, according to status.">
                                                 <option value="any">Any</option>
                                                 <option value="25">Within 25% of subject</option>
                                                 <option value="50" selected>Within 50% of subject</option>
@@ -18747,6 +18747,8 @@ function manageShowToast(msg) {
             // Hide selection page
             document.getElementById('comparablesSelectionPage').style.display = 'none';
 
+            // Exactly one standalone comparable method is visible.
+            document.querySelectorAll('.comparables-page').forEach(function(page) { page.style.display = 'none'; });
             // Show the selected page
             if (method === 'property') {
                 document.getElementById('subjectPropertyPage').style.display = 'block';
@@ -22341,7 +22343,7 @@ function parseBudgetValue(td) {
                         ? '<button class="p-1.5 bg-purple-50 rounded cursor-not-allowed" disabled title="Coming Soon — No showings permitted until ' + escapeHtml(listing.comingSoonDate || 'active date') + '"><i class="fas fa-ban text-purple-400 text-sm"></i></button>'
                         : '<button class="p-1.5 hover:bg-gray-100 rounded" title="Schedule Showing"><i class="fas fa-calendar-check text-gray-500 text-sm"></i></button>'
                     }
-                    <button onclick="openListingCampaign('${escapeHtml(String(listing.lid || listing._listingId || listing.id))}')" class="ml-auto px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold flex items-center gap-1.5" title="Create an investor / 1031 email campaign from this listing"><i class="fas fa-paper-plane text-[11px]"></i> Create Email Campaign</button>
+                    <button onclick="openListingCampaign('${escapeHtml(String(listing.lid || listing._listingId || listing.id))}')" class="ml-auto px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold flex items-center gap-1.5" title="Create a sale, investor, or rental email campaign from this listing"><i class="fas fa-paper-plane text-[11px]"></i> Create Email Campaign</button>
                 </div>
                 ${comingSoonShowingNotice(listing)}
 
@@ -25785,6 +25787,10 @@ function openPrintableWindow(html, options) {
 
         // ── Open / Close modal ──
         function openReportsModal(selectedIds, presetOutput) {
+            if (!window._compReportListings || window._compReportListings !== window._reportSourceListings) {
+                reportState.cmaSubjectId = null; reportState.cmaValuation = null; reportState.cmaComps = [];
+                reportState.cmaRates = null; reportState.cmaOpinion = null; reportState.cmaSubjectFacts = null;
+            }
             // Enforce 250 cap at selection model. Comparable Reports hands over its own subject + comps.
             var allListings = window._reportSourceListings || searchResultsState.filteredListings || listings;
             var selIds = selectedIds || searchResultsState.selectedListings || [];
@@ -26092,6 +26098,99 @@ function openPrintableWindow(html, options) {
             return map[field] !== undefined ? map[field] : (listing[field] || '');
         }
 
+        // One presentation cohort for every CMA output. Only this view receives the
+        // reviewed/valued facts. The underlying provider listings, rights, media, and
+        // non-CMA reports remain untouched.
+        function cmaReportedAmount(value) {
+            var p = Number(value);
+            return Number.isFinite(p) && p > 0 ? p : null;
+        }
+        function getCmaReportView(sourceRows) {
+            sourceRows = sourceRows || [];
+            var explicit = reportState.cmaSubjectId;
+            var matched = explicit != null ? sourceRows.filter(function(l) { return String(l.id) === String(explicit); })[0] : null;
+            var original = matched || sourceRows[0] || {};
+            var reviewed = matched ? reportState.cmaSubjectFacts : null;
+            var rental = original.listingCategory === 'rental';
+            var sourceComps = sourceRows.filter(function(l) { return l !== original && l.listingCategory === original.listingCategory; });
+            var priced = Array.isArray(reportState.cmaComps) ? reportState.cmaComps : [];
+            var keys = sourceComps.map(function(l) { return String(l.wid || l.id || ''); }).sort();
+            var pricedKeys = priced.map(function(c) { return String(c.listing_key || ''); }).sort();
+            // A different selection must never inherit a previous calculation or its facts.
+            var exact = !!matched && keys.length > 0 && keys.length === pricedKeys.length &&
+                keys.every(function(k, i) { return !!k && k === pricedKeys[i] && (i === 0 || k !== keys[i-1]); });
+            var byKey = Object.create(null);
+            if (exact) priced.forEach(function(c) { byKey[String(c.listing_key)] = c; });
+            var subject = Object.assign({}, original, reviewed ? {
+                address: reviewed.address, unit: reviewed.unit, neighborhood: reviewed.neighborhood, borough: reviewed.borough,
+                beds: reviewed.beds, baths: reviewed.baths, intSqft: reviewed.sqft, floor: reviewed.floor,
+                ownership: reviewed.ownership, totalMonthly: reviewed.monthly,
+            } : {});
+            // The subject's reviewed rent is an input, even when the current source
+            // listing later closes or changes its asking rent. Unknown stays unknown.
+            subject.price = cmaReportedAmount(rental && reviewed ? reviewed.rent : (original.status === 'CLOSED' ? original.closePrice : original.price));
+            subject._cmaRole = 'Subject';
+            subject._cmaPriceBasis = rental && reviewed ? 'Reviewed subject rent' : (subject.price == null ? 'Subject (not reported)' : (original.status === 'CLOSED' ? 'Subject closed price' : 'Subject asking price'));
+            var comps = sourceComps.map(function(l) {
+                var c = exact ? byKey[String(l.wid || l.id || '')] : null;
+                var row = Object.assign({}, l);
+                if (c) {
+                    var status = String(c.status || l.status || '').toUpperCase();
+                    // The engine's exact selected comparable facts are the evidence
+                    // that produced the saved adjustment lines and valuation.
+                    Object.assign(row, {
+                        status: status, address: c.address != null ? c.address : '', unit: c.unit != null ? c.unit : '',
+                        neighborhood: c.neighborhood != null ? c.neighborhood : '', borough: c.borough != null ? c.borough : '',
+                        beds: c.bedrooms != null ? c.bedrooms : null, baths: c.bathrooms != null ? c.bathrooms : null,
+                        intSqft: c.living_area != null ? c.living_area : null, floor: c.floor != null ? c.floor : null,
+                        dom: c.days_on_market != null ? c.days_on_market : null, totalMonthly: rental ? null : (c.monthly_cost != null ? c.monthly_cost : null),
+                        yearBuilt: c.year_built != null ? c.year_built : null, exposures: c.exposures || null,
+                        View: c.view || null, PatioAndPorchFeatures: c.outdoor || null,
+                        closedDate: c.close_date || null, closePrice: c.close_price != null ? c.close_price : null,
+                        price: cmaReportedAmount(status === 'CLOSED' ? c.close_price : c.list_price),
+                    });
+                } else {
+                    row.price = cmaReportedAmount(l.status === 'CLOSED' ? l.closePrice : l.price);
+                }
+                row._cmaRole = 'Comparable';
+                row._cmaPriceBasis = row.status === 'CLOSED' ? 'Closed' : 'Ask';
+                row._cmaSourceNote = c && c.data_note ? String(c.data_note) : '';
+                return row;
+            });
+            // Sorting must use the reviewed/achieved prices and facts too.
+            comps = getSortedListings(comps);
+            return {
+                sourceRows: sourceRows.length ? [original].concat(sourceComps) : [],
+                rows: sourceRows.length ? [subject].concat(comps) : [],
+                subject: subject, comps: comps, rental: rental, reviewed: reviewed,
+                exact: exact, priced: exact ? priced : [], valuation: exact ? reportState.cmaValuation : null,
+                opinion: matched ? reportState.cmaOpinion : null,
+            };
+        }
+        function getReportOutputSourceListings() {
+            var rows = getReportListings();
+            return reportState.format === 'cma' ? getCmaReportView(rows).sourceRows : rows;
+        }
+        function getReportOutputListingIds(rows, format) {
+            return rows.filter(function(l) {
+                return (format || reportState.format) !== 'cma' || (!l._manualCmaSubject && !l._savedOnlyCmaSubject);
+            }).map(function(l) { return l.id; });
+        }
+        function getReportExportView() {
+            var rows = getReportListings();
+            var cma = reportState.format === 'cma' ? getCmaReportView(rows) : null;
+            return { rows: cma ? cma.rows : rows, cma: cma };
+        }
+        function reportExportFieldLabel(field, view) {
+            return view && field === 'price' && view.rental ? 'Rent / month' : (reportFieldLabels[field] || field);
+        }
+        function reportAddressValues(l, opts, cma) {
+            var hidden = l.addressDisplayYN === false;
+            var streetOnly = !!cma && opts.streetNameOnly && !opts.fullListingAddress;
+            return [hidden ? 'Address Upon Request' : (l.address || ''), hidden || streetOnly ? '' : (l.unit || ''),
+                l.neighborhood || '', hidden || streetOnly ? '' : (l.zip || '')];
+        }
+
         // ── AGT-only fields (hidden in Customer version) ──
         var agentOnlyFields = ['privateRemarks','showingInstructions','buyersBrokerCompensation','bonus',
             'bonusExpirationDate','bonusRemarks','primaryAgentName','primaryAgentEmail','primaryAgentPhone',
@@ -26139,7 +26238,7 @@ function openPrintableWindow(html, options) {
         }
         function prefetchReportMedia(listings, onDone) {
             var want = reportWantedPhotos();
-            var needPhotos = (listings || []).filter(function(l) { return (!l.images || l.images.length < want) && !l._reportMediaRequested; });
+            var needPhotos = (listings || []).filter(function(l) { return !l._manualCmaSubject && !l._savedOnlyCmaSubject && (!l.images || l.images.length < want) && !l._reportMediaRequested; });
             if (needPhotos.length === 0 || typeof fetch === 'undefined') return _reportMediaPending;
             var allIds = needPhotos.map(function(l) { return l.lid || l.id; }).filter(Boolean);
             needPhotos.forEach(function(l) { l._reportMediaRequested = true; });
@@ -26229,15 +26328,16 @@ function openPrintableWindow(html, options) {
             // href → mallan.nyc/report.html?id=X (works in email)
             // onclick → openClientDetailReport (works in browser preview)
             function addrLink(l, text, extraStyle) {
-                var addr = text || displayAddr(l);
-                if (l.addressDisplayYN === false) return addr; // no link for suppressed addresses
+                var addr = l.addressDisplayYN === false ? 'Available Upon Request' : (text || displayAddr(l));
+                if (l.addressDisplayYN === false || l._manualCmaSubject || l._savedOnlyCmaSubject) return escapeHtml(String(addr)); // no fabricated listing link or suppressed street text
                 var baseStyle = 'color:inherit;text-decoration:none;border-bottom:1px dotted #C4A052;cursor:pointer';
                 if (extraStyle) baseStyle += ';' + extraStyle;
-                return '<a href="https://mallan.nyc/report.html?id=' + l.id + '" onclick="if(typeof openClientDetailReport===\'function\'){openClientDetailReport(\'' + l.id + '\');return false;}" style="' + baseStyle + '">' + addr + '</a>';
+                return '<a href="https://mallan.nyc/report.html?id=' + l.id + '" onclick="if(typeof openClientDetailReport===\'function\'){openClientDetailReport(\'' + l.id + '\');return false;}" style="' + baseStyle + '">' + escapeHtml(String(addr)) + '</a>';
             }
 
             // Helper: small "View Photos" link for a listing
             function mediaLink(l) {
+                if (l._manualCmaSubject || l._savedOnlyCmaSubject) return '';
                 var count = l.photoCount || (l.images ? l.images.length : 0);
                 if (count === 0) return '';
                 return '<a href="https://mallan.nyc/report.html?id=' + l.id + '" onclick="if(typeof openClientDetailReport===\'function\'){openClientDetailReport(\'' + l.id + '\');return false;}" style="color:#C4A052;text-decoration:none;font-size:11px;white-space:nowrap;cursor:pointer"><i class="fas fa-camera" style="margin-right:3px"></i>' + count + ' Photos</a>';
@@ -27259,26 +27359,38 @@ function openPrintableWindow(html, options) {
 
             // ═══════════════ CMA FORMAT (Step 3) ═══════════════
             // Respects optContent: photos, address, $/SF, DOM, original price, dates, averages, agent info
-            // Subject: the one Comparable Reports handed over (reportState.cmaSubjectId), else the first listing
-            var subject = (reportState.cmaSubjectId != null && listings.filter(function(l) { return String(l.id) === String(reportState.cmaSubjectId); })[0]) || listings[0] || {};
-            var comps = listings.filter(function(l) { return l !== subject; });
-            // Comparable prices: close price for sold / rented comps, list price otherwise; date = closed or listed
-            var compPrice = function(l) { return l.status === 'CLOSED' && l.closePrice ? fmtCurrency(l.closePrice) + (l.listingCategory === 'rental' ? '/mo' : '') : fmtPrice(l); };
-            var compDate = function(l) { return l.status === 'CLOSED' && l.closedDate ? 'Closed ' + String(l.closedDate).slice(0, 10) : (l.listedDate || '—'); };
+            var cmaView = getCmaReportView(listings);
+            var subject = cmaView.subject, reviewedFacts = cmaView.reviewed;
+            var rentalCma = cmaView.rental, cmaListings = cmaView.rows, comps = cmaView.comps;
+            var savedValuation = cmaView.valuation;
+            function cmaPriceValue(l) { return l ? cmaReportedAmount(l.price) : null; }
+            var compPrice = function(l) { var p = cmaPriceValue(l); return p != null ? fmtCurrency(p) + (rentalCma ? '/mo' : '') : 'Not reported'; };
+            var compPsf = function(l) { var p = cmaPriceValue(l); return p != null && l.intSqft > 0 ? fmtCurrency(Math.round(p / l.intSqft)) : '—'; };
+            function cmaAddress(l) {
+                if (optContent.fullListingAddress) return addrLink(l);
+                if (optContent.streetNameOnly) return addrLink(l, l.address || '—');
+                return escapeHtml(l.neighborhood || l._cmaRole || '—');
+            }
+            function cmaChartAddress(l) {
+                if (l.addressDisplayYN === false) return 'Available Upon Request';
+                if (!optContent.fullListingAddress && !optContent.streetNameOnly) return escapeHtml(l.neighborhood || l._cmaRole || '—');
+                return escapeHtml((l.address || '—').split(',')[0]);
+            }
+            var compDate = function(l) { return l.status === 'CLOSED' ? (l.closedDate ? 'Closed ' + String(l.closedDate).slice(0, 10) : 'Closed date not reported') : (l.listedDate || '—'); };
             // Which rules priced this CMA (reportState.cmaRates from Comparable Reports; the engine defaults otherwise)
             function cmaRuleWords() {
                 var r = reportState.cmaRates || {};
                 var words = [];
                 if (r.bedroom !== 0) words.push('bedrooms'); if (r.bathroom !== 0) words.push('bathrooms'); if (r.living_area !== 0) words.push('size'); if (r.floor !== 0) words.push('floor');
-                if (r.monthly_per_100 > 0) words.push('monthlies'); if ((reportState.cmaComps || []).some(function (c) { return (c.adjustments || []).some(function (a) { return /^manual:/.test(a.field); }); })) words.push("the broker's own lines");
+                if (!rentalCma && r.monthly_per_100 > 0) words.push('monthlies'); if ((reportState.cmaComps || []).some(function (c) { return (c.adjustments || []).some(function (a) { return /^manual:/.test(a.field); }); })) words.push("the broker's own lines");
                 return words.length ? words.join(', ') : 'nothing';
             }
             function cmaComparisonGrid(subject, comps, optContent) {
-                var priced = reportState.cmaComps || [];
+                var priced = cmaView.priced;
                 if (!priced.length) return '';
                 var byKey = {}; comps.forEach(function (l) { byKey[String(l.wid || l.id)] = l; });
                 var cols = priced.map(function (c) { return { c: c, l: byKey[String(c.listing_key)] || null }; });
-                var sf = reportState.cmaSubjectFacts || {};
+                var sf = reviewedFacts || {};
                 var th = 'padding:8px;font-size:11px;font-weight:600;color:#374151;background:#f3f4f6;text-align:left;white-space:nowrap;border-bottom:1px solid #e5e7eb';
                 var td = 'padding:8px;font-size:12px;border-bottom:1px solid #f3f4f6;vertical-align:top';
                 var label = 'padding:8px;font-size:11px;color:#6b7280;border-bottom:1px solid #f3f4f6;white-space:nowrap';
@@ -27303,17 +27415,17 @@ function openPrintableWindow(html, options) {
                     row('Floor plan', planOf(subject) ? '<img src="' + planOf(subject) + '" style="width:120px;height:80px;object-fit:contain;border-radius:6px;background:#fff" onerror="' + _imgErr + '">' : '<span style="color:#9ca3af">none on file</span>',
                         function (c, l) { var u = planOf(l); return u ? '<img src="' + u + '" style="width:120px;height:80px;object-fit:contain;border-radius:6px;background:#fff" onerror="' + _imgErr + '">' : '<span style="color:#9ca3af">none on file</span>'; });
                 }
-                row('Address', '<strong>' + (subject.address || '') + (subject.unit ? ' #' + subject.unit : '') + '</strong>', function (c) { return '<strong>' + (c.address || '') + (c.unit ? ' #' + c.unit : '') + '</strong>'; });
+                row(optContent.fullListingAddress || optContent.streetNameOnly ? 'Address' : 'Location', cmaAddress(subject), function (c, l) { return l ? cmaAddress(l) : '—'; });
                 row('Status / date', (subject.status || '') + (subject.listedDate ? ' · listed ' + subject.listedDate : ''), function (c) { return (c.status || '') + (c.close_date ? ' · closed ' + c.close_date : ''); });
-                row('Price', fmtPrice(subject), function (c) { return money(c.close_price || c.list_price); });
-                row('$/SF', subject.intSqft && subject.price ? fmtCurrency(Math.round(subject.price / subject.intSqft)) : '—', function (c) { return c.price_per_sqft ? fmtCurrency(c.price_per_sqft) : '—'; });
+                row(rentalCma ? 'Rent / month' : 'Price', compPrice(subject), function (c, l) { return compPrice(l); });
+                row('$/SF', compPsf(subject), function (c, l) { return compPsf(l); });
                 row('Days on market', subject.dom != null ? subject.dom : '—', function (c) { return c.days_on_market != null ? c.days_on_market : '—'; });
                 row('Ownership', ownershipLabel(subject.ownership) || '—', function (c, l) { return l ? (ownershipLabel(l.ownership) || '—') : '—'; });
                 row('Year built', subject.yearBuilt || '—', function (c) { return c.year_built || '—'; });
-                row('Floor', subject.floor || '—', function (c) { return c.floor != null ? c.floor : '—'; });
-                row('Bedrooms / baths', (subject.beds || 0) + ' / ' + (subject.baths || 0), function (c) { return (c.bedrooms != null ? c.bedrooms : '—') + ' / ' + (c.bathrooms != null ? c.bathrooms : '—'); });
+                row('Floor', subject.floor != null ? subject.floor : '—', function (c) { return c.floor != null ? c.floor : '—'; });
+                row('Bedrooms / baths', (subject.beds != null ? subject.beds : '—') + ' / ' + (subject.baths != null ? subject.baths : '—'), function (c) { return (c.bedrooms != null ? c.bedrooms : '—') + ' / ' + (c.bathrooms != null ? c.bathrooms : '—'); });
                 row('Square feet', subject.intSqft ? subject.intSqft.toLocaleString() : '—', function (c) { return c.living_area ? c.living_area.toLocaleString() : '—'; });
-                row('Monthlies', sf.monthly > 0 ? fmtCurrency(sf.monthly) + '/mo' : (subject.totalMonthly > 0 ? fmtCurrency(subject.totalMonthly) + '/mo' : '—'), function (c) { return c.monthly_cost ? fmtCurrency(c.monthly_cost) + '/mo' : '—'; });
+                if (!rentalCma) row('Monthlies', sf.monthly > 0 ? fmtCurrency(sf.monthly) + '/mo' : (subject.totalMonthly > 0 ? fmtCurrency(subject.totalMonthly) + '/mo' : '—'), function (c) { return c.monthly_cost ? fmtCurrency(c.monthly_cost) + '/mo' : '—'; });
                 row('Exposure', subject.exposures || '—', function (c) { return c.exposures || '—'; });
                 row('View', subject.View || '—', function (c) { return c.view || '—'; });
                 row('Outdoor space', subject.PatioAndPorchFeatures || '—', function (c) { return c.outdoor || '—'; });
@@ -27326,15 +27438,21 @@ function openPrintableWindow(html, options) {
                     row(name, '', function (c) { var a = (c.adjustments || []).filter(function (x) { return x.field === f; })[0]; return a ? signed(a.adjustment_usd) + (a.comp_value != null && f.indexOf('manual:') === 0 && typeof a.comp_value === 'string' ? '<div style="font-size:10px;color:#9ca3af">' + a.comp_value + '</div>' : '') : '—'; });
                 });
                 row('<strong>Net adjustment</strong>', '', function (c) { var n = (c.adjustments || []).reduce(function (s, a) { return s + (a.adjustment_usd || 0); }, 0); return '<strong>' + signed(n) + '</strong>'; });
-                row('<strong>Adjusted value</strong>', reportState.cmaValuation && reportState.cmaValuation.estimated ? '<strong style="color:#1d4ed8">' + fmtCurrency(reportState.cmaValuation.estimated) + '</strong><div style="font-size:10px;color:#6b7280">indicated</div>' : '', function (c) { return '<strong>' + money(c.adjusted_price) + '</strong>'; });
-                row('Weight', '', function (c) { return c.similarity_score != null ? c.similarity_score + ' / 100' : '—'; });
+                row('<strong>Adjusted value</strong>', savedValuation && savedValuation.estimated ? '<strong style="color:#1d4ed8">' + fmtCurrency(savedValuation.estimated) + '</strong><div style="font-size:10px;color:#6b7280">indicated</div>' : '', function (c) { return c.adjusted_price > 0 ? '<strong>' + money(c.adjusted_price) + '</strong>' : '—'; });
+                row('Similarity score', '', function (c) { return c.similarity_score != null ? c.similarity_score + ' / 100' : '—'; });
+                if (priced.some(function(c) { return !!c.data_note; })) row('Source note', '', function(c) { return c.data_note ? escapeHtml(String(c.data_note)) : '—'; });
                 g += '</tbody></table></div>';
-                var o = reportState.cmaOpinion || {};
+                return g;
+            }
+            // The agent's opinion is independent of the deterministic estimate and
+            // survives a changed selection or a report prepared before calculation.
+            function cmaOpinionHtml() {
+                var g = '', o = cmaView.opinion || {};
                 if (o.list_price || o.sale_price_90 || o.comments) {
                     g += '<div style="border:1px solid #C4A052;border-radius:8px;padding:14px 16px;margin:16px 0;background:#fffbf2"><p style="font-size:11px;font-weight:700;letter-spacing:.06em;color:#8a6d2b;margin:0 0 8px;text-transform:uppercase">Broker\'s price opinion</p>' +
                         '<div style="display:flex;gap:24px;flex-wrap:wrap;font-size:13px;color:#111827">' +
-                        (o.list_price ? '<div><span style="color:#6b7280;font-size:11px">Suggested list price</span><br><strong>' + fmtCurrency(o.list_price) + '</strong></div>' : '') +
-                        (o.sale_price_90 ? '<div><span style="color:#6b7280;font-size:11px">Expected sale price (90 days)</span><br><strong>' + fmtCurrency(o.sale_price_90) + '</strong></div>' : '') +
+                        (o.list_price ? '<div><span style="color:#6b7280;font-size:11px">' + (rentalCma ? 'Suggested asking rent / month' : 'Suggested list price') + '</span><br><strong>' + fmtCurrency(o.list_price) + '</strong></div>' : '') +
+                        (o.sale_price_90 ? '<div><span style="color:#6b7280;font-size:11px">' + (rentalCma ? 'Expected achieved rent / month' : 'Expected sale price (90 days)') + '</span><br><strong>' + fmtCurrency(o.sale_price_90) + '</strong></div>' : '') +
                         '</div>' + (o.comments ? '<p style="font-size:12px;color:#374151;margin:8px 0 0">' + escapeHtml(String(o.comments)) + '</p>' : '') + '</div>';
                 }
                 return g;
@@ -27342,6 +27460,7 @@ function openPrintableWindow(html, options) {
             var cma = headerBlock() + agentClientBar() + complianceBanner;
             // Subject property
             cma += '<div style="padding:24px"><h2 style="font-size:16px;font-weight:700;color:#111827;margin:0 0 16px;border-bottom:2px solid #C4A052;padding-bottom:8px">Subject Property</h2>';
+            if (cmaListings.length !== listings.length) cma += '<p style="color:#6b7280;font-size:12px">This CMA uses only the subject\'s ' + (rentalCma ? 'rental' : 'sale') + ' transaction side. Listings on the other side remain available in the other report formats.</p>';
             var sp = getListingColor(subject.id||1);
             var cmaSubjPhoto = getListingPhoto(subject);
             cma += '<div style="display:grid;grid-template-columns:' + (optContent.listingImages ? '200px ' : '') + '1fr;gap:20px;margin-bottom:24px">';
@@ -27349,27 +27468,27 @@ function openPrintableWindow(html, options) {
             if (optContent.listingImages) {
                 cma += '<div style="height:160px;border-radius:8px;overflow:hidden">' +
                     (cmaSubjPhoto ? '<img src="' + cmaSubjPhoto + '" style="width:100%;height:100%;object-fit:cover" onerror="' + _imgErr + '" />' :
-                    '<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:' + sp.bg + '"><i class="fas fa-camera" style="font-size:36px;color:' + sp.icon + '"></i><span style="font-size:12px;margin-top:4px;color:' + sp.accent + '">' + (subject.neighborhood||'') + '</span></div>') +
+                    '<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:' + sp.bg + '"><i class="fas fa-camera" style="font-size:36px;color:' + sp.icon + '"></i><span style="font-size:12px;margin-top:4px;color:' + sp.accent + '">' + escapeHtml(subject.neighborhood||'') + '</span></div>') +
                     '</div>';
             }
-            cma += '<div><h3 style="font-size:22px;font-weight:700;color:#111827;margin:0 0 4px">' + fmtPrice(subject) + '</h3>';
+            cma += '<div><h3 style="font-size:22px;font-weight:700;color:#111827;margin:0 0 4px">' + compPrice(subject) + '</h3><p style="font-size:11px;color:#6b7280;margin:0 0 4px">' + escapeHtml(subject._cmaPriceBasis) + (reviewedFacts ? ' · Agent-reviewed subject facts' : '') + '</p>';
             // Address (controlled by fullListingAddress / streetNameOnly)
             if (optContent.fullListingAddress) {
                 cma += '<p style="font-size:16px;color:#374151;margin:0 0 4px">' + addrLink(subject) + '</p>';
             } else if (optContent.streetNameOnly) {
                 cma += '<p style="font-size:16px;color:#374151;margin:0 0 4px">' + addrLink(subject, subject.address || '') + '</p>';
             }
-            cma += '<p style="color:#6b7280;font-size:13px;margin:0 0 12px">' + (subject.neighborhood||'') + ' &nbsp; ' + mediaLink(subject) + '</p>';
+            cma += '<p style="color:#6b7280;font-size:13px;margin:0 0 12px">' + escapeHtml(subject.neighborhood||'') + ' &nbsp; ' + mediaLink(subject) + '</p>';
             if (optContent.crossStreets && subject.crossStreet) cma += '<p style="font-size:12px;color:#9ca3af;margin:0 0 8px">Cross: ' + subject.crossStreet + '</p>';
             cma += '<div style="display:flex;gap:16px;font-size:13px;color:#4b5563">' +
-                '<span><i class="fas fa-bed" style="margin-right:4px"></i>' + (subject.beds||0) + ' BR</span>' +
-                '<span><i class="fas fa-bath" style="margin-right:4px"></i>' + (subject.baths||0) + ' BA</span>' +
+                '<span><i class="fas fa-bed" style="margin-right:4px"></i>' + (subject.beds != null ? subject.beds : '—') + ' BR</span>' +
+                '<span><i class="fas fa-bath" style="margin-right:4px"></i>' + (subject.baths != null ? subject.baths : '—') + ' BA</span>' +
                 '<span><i class="fas fa-ruler-combined" style="margin-right:4px"></i>' + (subject.intSqft?subject.intSqft.toLocaleString():'--') + ' SF</span>';
-            if (optContent.priceSqft) cma += '<span>' + priceSF(subject) + '/SF</span>';
+            if (optContent.priceSqft) cma += '<span>' + compPsf(subject) + '/SF</span>';
             // Monthlies (sales): maintenance or common charges plus taxes per month, live Cotality
             if (subject.listingCategory !== 'rental' && subject.totalMonthly > 0) cma += '<span title="Maintenance / common charges + taxes per month">' + fmtCurrency(subject.totalMonthly) + '/mo</span>';
-            if (optContent.dom) cma += '<span>DOM: ' + (subject.dom||'\u2014') + '</span>';
-            if (optContent.originalPrice && subject.originalPrice && subject.originalPrice !== subject.price) cma += '<span>Original: ' + fmtCurrency(subject.originalPrice) + '</span>';
+            if (optContent.dom) cma += '<span>DOM: ' + (subject.dom != null ? subject.dom : '\u2014') + '</span>';
+            if (optContent.originalPrice && subject.originalPrice && subject.originalPrice !== subject.price) cma += '<span>Original ask: ' + fmtCurrency(subject.originalPrice) + '</span>';
             cma += '</div></div></div>';
             // Description for subject (uses custom if edited)
             var cmaDesc = getReportDescription(subject);
@@ -27385,8 +27504,8 @@ function openPrintableWindow(html, options) {
                 var cmaThS = 'padding:10px;font-weight:600;color:#374151;font-size:12px;text-align:left;white-space:nowrap;background:#f3f4f6';
                 var cmaTdS = 'padding:10px;font-size:13px;border-bottom:1px solid #f3f4f6';
                 // Build CMA table headers dynamically
-                var cmaHeaders = '<th style="' + cmaThS + '">#</th><th style="' + cmaThS + '">Address</th><th style="' + cmaThS + '">Price</th>';
-                if (optContent.originalPrice) cmaHeaders += '<th style="' + cmaThS + '">Orig Price</th>';
+                var cmaHeaders = '<th style="' + cmaThS + '">#</th><th style="' + cmaThS + '">' + (optContent.fullListingAddress || optContent.streetNameOnly ? 'Address' : 'Location') + '</th><th style="' + cmaThS + '">' + (rentalCma ? 'Rent/mo' : 'Price') + '</th>';
+                if (optContent.originalPrice) cmaHeaders += '<th style="' + cmaThS + '">Orig Ask</th>';
                 cmaHeaders += '<th style="' + cmaThS + '">BR</th><th style="' + cmaThS + '">BA</th><th style="' + cmaThS + '">SqFt</th>';
                 if (optContent.priceSqft) cmaHeaders += '<th style="' + cmaThS + '">$/SF</th>';
                 var cmaMonthlies = subject.listingCategory !== 'rental';
@@ -27402,16 +27521,16 @@ function openPrintableWindow(html, options) {
                     var rowBg = ci%2===1 ? 'background:rgba(239,246,255,0.3);' : '';
                     cma += '<tr style="' + rowBg + '">' +
                         '<td style="' + cmaTdS + ';color:#6b7280">' + (ci+1) + '</td>' +
-                        '<td style="' + cmaTdS + ';font-weight:500">' + addrLink(cl) + '<br>' + mediaLink(cl) + '</td>' +
+                        '<td style="' + cmaTdS + ';font-weight:500">' + cmaAddress(cl) + '<br>' + mediaLink(cl) + '</td>' +
                         '<td style="' + cmaTdS + ';font-weight:600;color:#15803d">' + compPrice(cl) + '</td>';
                     if (optContent.originalPrice) cma += '<td style="' + cmaTdS + '">' + (cl.originalPrice ? fmtCurrency(cl.originalPrice) : '\u2014') + '</td>';
-                    cma += '<td style="' + cmaTdS + '">' + (cl.beds||'\u2014') + '</td>' +
-                        '<td style="' + cmaTdS + '">' + (cl.baths||'\u2014') + '</td>' +
+                    cma += '<td style="' + cmaTdS + '">' + (cl.beds != null ? cl.beds : '\u2014') + '</td>' +
+                        '<td style="' + cmaTdS + '">' + (cl.baths != null ? cl.baths : '\u2014') + '</td>' +
                         '<td style="' + cmaTdS + '">' + (cl.intSqft?cl.intSqft.toLocaleString():'\u2014') + '</td>';
-                    if (optContent.priceSqft) cma += '<td style="' + cmaTdS + '">' + priceSF(cl) + '</td>';
+                    if (optContent.priceSqft) cma += '<td style="' + cmaTdS + '">' + compPsf(cl) + '</td>';
                     if (cmaMonthlies) cma += '<td style="' + cmaTdS + '">' + (cl.totalMonthly > 0 ? fmtCurrency(cl.totalMonthly) + '/mo' : '\u2014') + '</td>';
                     cma += '<td style="' + cmaTdS + '">' + (ownershipLabel(cl.ownership)||'\u2014') + '</td>';
-                    if (optContent.dom) cma += '<td style="' + cmaTdS + '">' + (cl.dom||'\u2014') + '</td>';
+                    if (optContent.dom) cma += '<td style="' + cmaTdS + '">' + (cl.dom != null ? cl.dom : '\u2014') + '</td>';
                     cma += '<td style="' + cmaTdS + '">' + statusBadge(cl.status, cl) + '</td>';
                     if (optContent.updatedSoldDate) cma += '<td style="' + cmaTdS + ';font-size:12px">' + compDate(cl) + '</td>';
                     if (!isCustomer && optContent.listingContact) cma += '<td style="' + cmaTdS + ';font-size:12px">' + (cl.company||'\u2014') + '</td>';
@@ -27420,52 +27539,51 @@ function openPrintableWindow(html, options) {
                 cma += '</tbody></table></div>';
             }
             // CMA valuation saved from Comparable Reports (live Cotality comparables, lib/cma/engine.ts)
-            if (reportState.cmaValuation && reportState.cmaValuation.estimated) {
-                var cv = reportState.cmaValuation;
-                cma += '<h2 style="font-size:16px;font-weight:700;color:#111827;margin:24px 0 16px;border-bottom:2px solid #C4A052;padding-bottom:8px">Estimated Value</h2>' +
+            if (savedValuation && savedValuation.estimated) {
+                var cv = savedValuation;
+                cma += '<h2 style="font-size:16px;font-weight:700;color:#111827;margin:24px 0 16px;border-bottom:2px solid #C4A052;padding-bottom:8px">' + (rentalCma ? 'Estimated Monthly Rent' : 'Estimated Sale Value') + '</h2>' +
                     '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:8px">' +
                     '<div style="text-align:center;padding:16px;background:#f0fdf4;border-radius:8px;border:1px solid #bbf7d0"><p style="font-size:12px;color:#6b7280;margin:0">Low</p><p style="font-size:20px;font-weight:700;color:#15803d;margin:4px 0 0">' + fmtCurrency(cv.low) + '</p></div>' +
                     '<div style="text-align:center;padding:16px;background:#eff6ff;border-radius:8px;border:1px solid #bfdbfe"><p style="font-size:12px;color:#6b7280;margin:0">Estimated</p><p style="font-size:20px;font-weight:700;color:#1d4ed8;margin:4px 0 0">' + fmtCurrency(cv.estimated) + '</p></div>' +
                     '<div style="text-align:center;padding:16px;background:#fff7ed;border-radius:8px;border:1px solid #fed7aa"><p style="font-size:12px;color:#6b7280;margin:0">High</p><p style="font-size:20px;font-weight:700;color:#c2410c;margin:4px 0 0">' + fmtCurrency(cv.high) + '</p></div></div>' +
-                    '<p style="font-size:11px;color:#6b7280;margin:0 0 16px">Weighted by similarity, adjusted for ' + cmaRuleWords() + ' against the selected comparables. For internal reference only; not an appraisal.</p>';
+                    '<p style="font-size:11px;color:#6b7280;margin:0 0 16px">Weighted by similarity, adjusted for ' + cmaRuleWords() + ' against the selected comparables. Current asking prices are separate market context. Comparative market analysis; not an appraisal.</p>';
             }
             // Broker Price Opinion comparison grid: subject beside each priced comparable — photo, floor plan,
             // the live Cotality facts (size, monthlies, floor, exposure, view, outdoor space) and every
             // adjustment line, net adjustment, adjusted value and weight (Maya 2026-10-27).
-            cma += cmaComparisonGrid(subject, comps, optContent);
+            cma += cmaComparisonGrid(subject, comps, optContent) + cmaOpinionHtml();
             // Market summary stats (controlled by includeAverages)
             if (optContent.includeAverages) {
-                var allCma = comps.length ? comps : listings;
-                var cmaTP=0,cmaTSF=0,cmaTD=0,cmaCsf=0;
-                allCma.forEach(function(l){ cmaTP+=l.price||0; if(l.intSqft){cmaTSF+=l.intSqft;cmaCsf++;} cmaTD+=l.dom||0; });
-                var cmaN = allCma.length||1;
-                var cmaAP = Math.round(cmaTP/cmaN), cmaASF = cmaCsf>0?Math.round(cmaTSF/cmaCsf):0;
-                var cmaAPSF = cmaASF>0?Math.round(cmaAP/cmaASF):0, cmaAD = Math.round(cmaTD/cmaN);
-                var prices = allCma.map(function(l){return l.price||0;}).sort(function(a,b){return a-b;});
-                var medianPrice = prices.length%2===0 ? Math.round((prices[prices.length/2-1]+prices[prices.length/2])/2) : prices[Math.floor(prices.length/2)];
-                cma += '<h2 style="font-size:16px;font-weight:700;color:#111827;margin:24px 0 16px;border-bottom:2px solid #C4A052;padding-bottom:8px">Market Summary</h2>';
-                cma += '<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:24px">';
                 var cmaStat = function(label, val) {
                     return '<div style="text-align:center;padding:16px;background:#f9fafb;border-radius:8px;border:1px solid #e5e7eb"><p style="font-size:20px;font-weight:700;color:#111827;margin:0">' + val + '</p><p style="font-size:11px;color:#6b7280;margin:4px 0 0">' + label + '</p></div>';
                 };
-                cma += cmaStat('Avg Price', fmtCurrency(cmaAP));
-                if (optContent.priceSqft) cma += cmaStat('Avg $/SF', cmaAPSF ? fmtCurrency(cmaAPSF) : '\u2014');
-                cma += cmaStat('Median Price', fmtCurrency(medianPrice));
-                if (optContent.dom) cma += cmaStat('Avg DOM', cmaAD + ' days');
-                cma += cmaStat('Price Range', fmtCurrency(prices[0]) + ' \u2013 ' + fmtCurrency(prices[prices.length-1]));
-                cma += '</div>';
+                var mean = function(values) { return values.length ? Math.round(values.reduce(function(sum,n) { return sum+n; },0)/values.length) : null; };
+                function cmaSummary(label, rows) {
+                    var prices = rows.map(cmaPriceValue).filter(function(p) { return p != null; }).sort(function(a,b) { return a-b; });
+                    var median = prices.length ? Math.round((prices[Math.floor((prices.length-1)/2)]+prices[Math.floor(prices.length/2)])/2) : null;
+                    var psf = rows.filter(function(l) { return l.intSqft > 0 && cmaPriceValue(l) != null; }).map(function(l) { return cmaPriceValue(l)/l.intSqft; });
+                    var dom = rows.map(function(l) { return l.dom; }).filter(function(n) { return typeof n === 'number' && Number.isFinite(n); });
+                    var moneyOrUnknown = function(n) { return n != null ? fmtCurrency(n) : '—'; };
+                    return '<h3 style="font-size:13px;margin:12px 0">' + label + ' (' + rows.length + ')</h3><div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px">' +
+                        cmaStat('Average', moneyOrUnknown(mean(prices))) + (optContent.priceSqft ? cmaStat('Avg $/SF', moneyOrUnknown(mean(psf))) : '') +
+                        cmaStat('Median', moneyOrUnknown(median)) + (optContent.dom ? cmaStat('Avg DOM', dom.length ? mean(dom) + ' days' : '—') : '') +
+                        cmaStat('Range', prices.length ? fmtCurrency(prices[0]) + ' – ' + fmtCurrency(prices[prices.length-1]) : '—') + '</div>';
+                }
+                cma += '<h2 style="font-size:16px;font-weight:700;color:#111827;margin:24px 0 16px;border-bottom:2px solid #C4A052;padding-bottom:8px">Market Summary</h2>';
+                cma += cmaSummary(rentalCma ? 'Closed rents ($/mo)' : 'Closed sales', comps.filter(function(l) { return l.status === 'CLOSED'; }));
+                cma += cmaSummary(rentalCma ? 'Asking rents ($/mo)' : 'Asking prices', comps.filter(function(l) { return l.status !== 'CLOSED'; }));
             }
-            // Chart placeholder (always shown — uses listings directly)
+            // The chart, its scales, and labels use the same reviewed CMA rows as the table and grid.
             cma += '<div style="border:1px solid #e5e7eb;border-radius:8px;padding:20px;margin-bottom:20px;text-align:center">' +
-                '<h3 style="font-weight:600;color:#111827;margin:0 0 12px;font-size:14px">Price Comparison</h3>' +
+                '<h3 style="font-weight:600;color:#111827;margin:0 0 12px;font-size:14px">' + (rentalCma ? 'Monthly Rent Comparison' : 'Sale Price Comparison') + '</h3>' +
                 '<div style="display:flex;align-items:flex-end;justify-content:center;gap:12px;height:160px;padding:0 20px">';
-            var maxP = Math.max.apply(null, listings.map(function(l){return l.price||0;}));
-            listings.forEach(function(l,i) {
-                var h = maxP > 0 ? Math.round((l.price||0)/maxP*140) : 10;
+            var maxP = Math.max.apply(null, cmaListings.map(function(l){return cmaPriceValue(l)||0;}));
+            cmaListings.forEach(function(l,i) {
+                var h = maxP > 0 ? Math.round((cmaPriceValue(l)||0)/maxP*140) : 0;
                 var colors = ['#3b82f6','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16'];
                 cma += '<div style="text-align:center;flex:1;max-width:100px"><div style="height:' + h + 'px;background:' + colors[i%colors.length] + ';border-radius:4px 4px 0 0;margin-bottom:6px"></div>' +
-                    '<p style="font-size:10px;color:#6b7280;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (l.addressDisplayYN === false ? 'N/A' : (l.address||'').split(',')[0]) + '</p>' +
-                    '<p style="font-size:11px;font-weight:600;color:#111827;margin:2px 0 0">' + fmtCurrency(l.price) + '</p></div>';
+                    '<p style="font-size:10px;color:#6b7280;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + cmaChartAddress(l) + '</p>' +
+                    '<p style="font-size:11px;font-weight:600;color:#111827;margin:2px 0 0">' + compPrice(l) + '<br><span style="font-size:10px;color:#6b7280">' + escapeHtml(l._cmaPriceBasis) + '</span></p></div>';
             });
             cma += '</div></div>';
             cma += statisticalDisclaimer() + '</div>' + brokerFooter();
@@ -27744,7 +27862,7 @@ function openPrintableWindow(html, options) {
             // Greeting
             h += '<tr><td style="padding:24px 32px 16px 32px;">';
             h += '<p style="margin:0;font-size:14px;color:#374151;">Hi' + (firstName ? ' ' + firstName : '') + ',</p>';
-            h += '<p style="margin:8px 0 0 0;font-size:14px;color:#374151;">Please find below your ' + (title || 'Property Report') + ' with ' + listingCount + ' listing' + (listingCount !== 1 ? 's' : '') + '.</p>';
+            h += '<p style="margin:8px 0 0 0;font-size:14px;color:#374151;">Please find below your ' + (title || 'Property Report') + ' with ' + (reportState.format === 'cma' && listingCount > 0 ? 'the subject property and ' + (listingCount - 1) + ' comparable' + (listingCount !== 2 ? 's' : '') : listingCount + ' listing' + (listingCount !== 1 ? 's' : '')) + '.</p>';
             h += '</td></tr>';
 
             // Report content (the actual format-specific HTML)
@@ -27955,8 +28073,8 @@ function openPrintableWindow(html, options) {
                 return;
             }
 
-            // Get listings with compliance filtering
-            var listings = typeof getReportListings === 'function' ? getReportListings() : [];
+            // Match the selected format's actual cohort, including the CMA transaction side.
+            var listings = typeof getReportListings === 'function' ? getReportOutputSourceListings() : [];
             if (listings.length === 0) {
                 showReportToast('No listings to include in report.', 'error');
                 return;
@@ -27981,7 +28099,7 @@ function openPrintableWindow(html, options) {
                 toName: preparedFor,
                 subject: title + ' — Mallan Real Estate',
                 htmlBody: richHTML,
-                listingIds: listings.map(function(l) { return l.id; }),
+                listingIds: getReportOutputListingIds(listings),
                 count: listings.length,
                 source: 'report_send_to_client'
             });
@@ -28046,7 +28164,7 @@ function openPrintableWindow(html, options) {
 
         // ── CSV Export (IDX allowlist enforced for customer version) ──
         function exportReportCSV() {
-            var listings = getReportListings();
+            var exportView = getReportExportView(), listings = exportView.rows;
             if (!listings || listings.length === 0) { showToast('No listings available for export.', 'warning'); return; }
             var fields = getSelectedReportFields();
             if (fields.length === 0) fields = ['status','price','bedrooms','totalBathrooms','approxInteriorSqft','dom'];
@@ -28064,12 +28182,13 @@ function openPrintableWindow(html, options) {
             var addrHeader = withAddr ? [q('Address'), q('Unit'), q('Neighborhood'), q('Zip')] : [];
             var addrCells = function (l) {
                 if (!withAddr) return [];
-                var hidden = l.addressDisplayYN === false;
-                return [q(hidden ? 'Address Upon Request' : (l.address || '')), q(hidden ? '' : (l.unit || '')), q(l.neighborhood || ''), q(hidden ? '' : (l.zip || ''))];
+                return reportAddressValues(l, opts, exportView.cma).map(q);
             };
-            var header = addrHeader.concat(fields.map(function(f){ return q(reportFieldLabels[f]||f); })).join(',');
+            var basisHeader = exportView.cma ? [q('CMA role'), q('Price basis'), q('Source note')] : [];
+            var header = basisHeader.concat(addrHeader, fields.map(function(f){ return q(reportExportFieldLabel(f, exportView.cma)); })).join(',');
             var rows = listings.map(function(l) {
-                return addrCells(l).concat(fields.map(function(f) {
+                var basis = exportView.cma ? [q(l._cmaRole), q(l._cmaPriceBasis), q(l._cmaSourceNote || '')] : [];
+                return basis.concat(addrCells(l), fields.map(function(f) {
                     var val = getFieldValue(l, f);
                     if (val === null || val === undefined) val = '';
                     // 0 taxes / 0 square feet mean "not given", not zero
@@ -28092,7 +28211,7 @@ function openPrintableWindow(html, options) {
 
         // ── Excel Export (IDX allowlist enforced for customer version) ──
         function exportReportExcel() {
-            var listings = getReportListings();
+            var exportView = getReportExportView(), listings = exportView.rows;
             if (!listings || listings.length === 0) { showToast('No listings available for export.', 'warning'); return; }
             var fields = getSelectedReportFields();
             if (fields.length === 0) fields = ['status','price','bedrooms','totalBathrooms','approxInteriorSqft','dom'];
@@ -28106,13 +28225,20 @@ function openPrintableWindow(html, options) {
                 '<head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">' +
                 '<style>td,th{border:1px solid #ccc;padding:6px 10px;font-family:Calibri,sans-serif;font-size:12px}th{background:#2563eb;color:#fff;font-weight:700}tr:nth-child(even){background:#f3f4f6}</style></head><body>' +
                 '<table><thead><tr>';
-            fields.forEach(function(f){ html += '<th>' + (reportFieldLabels[f]||f) + '</th>'; });
+            var opts = reportState.options || {};
+            var cmaAddressColumns = exportView.cma && (opts.fullListingAddress || opts.streetNameOnly);
+            if (exportView.cma) html += '<th>CMA role</th><th>Price basis</th><th>Source note</th>';
+            if (cmaAddressColumns) html += '<th>Address</th><th>Unit</th><th>Neighborhood</th><th>Zip</th>';
+            fields.forEach(function(f){ html += '<th>' + reportExportFieldLabel(f, exportView.cma) + '</th>'; });
             html += '</tr></thead><tbody>';
             listings.forEach(function(l) {
                 html += '<tr>';
+                if (exportView.cma) html += '<td>' + escapeHtml(l._cmaRole) + '</td><td>' + escapeHtml(l._cmaPriceBasis) + '</td><td>' + escapeHtml(l._cmaSourceNote || '') + '</td>';
+                if (cmaAddressColumns) reportAddressValues(l, opts, true).forEach(function(v) { html += '<td>' + escapeHtml(String(v)) + '</td>'; });
                 fields.forEach(function(f) {
                     var val = getFieldValue(l, f);
-                    html += '<td>' + (val !== null && val !== undefined ? String(val) : '') + '</td>';
+                    var text = val !== null && val !== undefined ? String(val) : '';
+                    html += '<td>' + (exportView.cma ? escapeHtml(text) : text) + '</td>';
                 });
                 html += '</tr>';
             });
@@ -28730,8 +28856,8 @@ function openPrintableWindow(html, options) {
             var preparedFor = (document.getElementById('reportPreparedFor') || {}).value || 'Client';
             var title = (document.getElementById('reportTitle') || {}).value || 'Property Report';
 
-            // Get listings (already compliance-filtered + sorted + capped at 250)
-            var listings = getReportListings();
+            // Get the active format's source rows (compliance-filtered + capped at 250).
+            var listings = getReportOutputSourceListings();
             if (listings.length === 0) {
                 renderReportErrors(['No compliant listings available. All selected listings may have IDX display opted out.']);
                 return;
@@ -28804,7 +28930,7 @@ function openPrintableWindow(html, options) {
                             subject: title + ' — Mallan Real Estate',
                             title: title,
                             htmlBody: emailHTML,
-                            listingIds: listings.map(function(l) { return l.id; }),
+                            listingIds: getReportOutputListingIds(listings, format),
                             clientId: (clientSel && clientSel.value) || null,
                             count: listings.length,
                             source: 'report_email'
@@ -32610,6 +32736,7 @@ function emailCurrentCalc() {
     var _sort = { property: null, building: null, general: null };
     var _lastPage = null;
     var _valuation = null;
+    var _generation = 0, _revision = 0, _lookupRun = 0, _pageRuns = { property: 0, building: 0, general: 0 };
 
     // Broker Price Opinion: the agent's adjustment rules (variations), per-comparable lines and price opinion
     var RATE_OPTIONS = {
@@ -32653,13 +32780,57 @@ function emailCurrentCalc() {
     function toast(msg, kind) { if (typeof showToast === 'function') showToast(msg, kind || 'info'); else console.log('[Comps]', msg); }
     function agentKey() { return (typeof LOGGED_IN_AGENT !== 'undefined' && LOGGED_IN_AGENT && LOGGED_IN_AGENT.id) ? LOGGED_IN_AGENT.id : 'default'; }
     function selVal(id) { var el = $(id); return el && el.value !== '' && el.value !== 'custom' ? el.value : null; }
-    function num(v) { var n = Number(v); return isNaN(n) ? null : n; }
+    function num(v) { if (v == null || String(v).trim() === '') return null; var n = Number(v); return Number.isFinite(n) ? n : null; }
+    function sideCategory() { return _side === 'rent' ? 'rental' : 'sale'; }
+    function sameSide(l) { return !!l && l.listingCategory === sideCategory(); }
+    function resetValuation() {
+        _revision++; _valuation = null; _lastComps = {}; _lastCmaId = null;
+        if (typeof reportState !== 'undefined') {
+            reportState.cmaValuation = null; reportState.cmaComps = [];
+            reportState.cmaSubjectId = null; reportState.cmaSubjectFacts = null;
+            reportState.cmaRates = null; reportState.cmaOpinion = null;
+        }
+        if (window._compReportListings) {
+            if (window._reportSourceListings === window._compReportListings) window._reportSourceListings = null;
+            window._compReportListings = null;
+        }
+    }
+    function resetResults(resetAdjustments) {
+        _generation++; _lastPage = null; resetValuation();
+        Object.keys(PAGES).forEach(function (page) {
+            _pageRuns[page]++; _results[page] = []; _selected[page] = {}; _sort[page] = null;
+            var out = $(PAGES[page]); if (out) { out.style.display = 'none'; out.innerHTML = ''; }
+        });
+        if (resetAdjustments) { _manual = {}; _opinion = { list_price: '', sale_price_90: '', comments: '' }; }
+    }
+    function syncPriceOptions(reset) {
+        // One existing set of brokerage price choices per side; do not copy sale amounts into rental.
+        ['Min', 'Max'].forEach(function (bound) {
+            var source = $(_side === 'rent' ? 'rental' + bound + 'Rent' : 'sale' + bound + 'Price');
+            if (!source) return;
+            ['Building', 'General'].forEach(function (method) {
+                var el = $('comp' + method + bound + 'Price'); if (!el) return;
+                var saved = reset ? '' : el.value;
+                el.innerHTML = source.innerHTML;
+                el.value = Array.prototype.some.call(el.options, function (o) { return o.value === saved; }) ? saved : '';
+            });
+        });
+    }
 
     // ── Sales / Rentals ────────────────────────────────────────────────────────────────────────
     window.compSide = function () { return _side; };
 
     window.toggleCompSaleRent = function (type) {
-        _side = type === 'rent' ? 'rent' : 'sale';
+        var next = type === 'rent' ? 'rent' : 'sale';
+        if (_saving && next !== _side) { toast('Wait for the current CMA save to finish before changing sides.', 'info'); return false; }
+        var changed = next !== _side;
+        if (changed) {
+            _side = next;
+            dropSubject();
+            _rates = Object.assign({}, DEFAULT_RATES);
+            if (_side === 'rent') _rates.monthly_per_100 = 0;
+            syncPriceOptions(true);
+        }
         var saleBtns = ['btnCompSale', 'btnCompPropertySale', 'btnCompBuildingSale', 'btnCompGeneralSale'];
         var rentBtns = ['btnCompRent', 'btnCompPropertyRent', 'btnCompBuildingRent', 'btnCompGeneralRent'];
         function paint(ids, on) {
@@ -32676,6 +32847,7 @@ function emailCurrentCalc() {
         ['compBuildingPriceLabel', 'compGeneralPriceLabel'].forEach(function (id) { var el = $(id); if (el) el.textContent = _side === 'rent' ? 'Monthly rent' : 'Price'; });
         compRenderWindowNotes();
         if (typeof applyCotalitySearchContract === 'function') applyCotalitySearchContract();
+        return true;
     };
 
     // ── Time windows (shared by every method) ─────────────────────────────────────────────────
@@ -32714,7 +32886,7 @@ function emailCurrentCalc() {
         if (page === 'property') {
             if ($('compPropertyClosed') && $('compPropertyClosed').checked) fam.closed.push('Closed');
             if ($('compPropertyPending') && $('compPropertyPending').checked) fam.pending.push('Pending');
-            if ($('compPropertyActive') && $('compPropertyActive').checked) fam.active.push('Active');
+            if ($('compPropertyActive') && $('compPropertyActive').checked) fam.active.push('Active', 'ActiveUnderContract');
         } else {
             var root = $(PAGE_ROOT[page]);
             var boxes = root ? root.querySelectorAll('.comp-status-group input[data-field="StandardStatus"]:checked:not(:disabled)') : [];
@@ -32722,7 +32894,7 @@ function emailCurrentCalc() {
                 var sub = _side === 'rent' ? (cb.getAttribute('data-sub-status-rent') || cb.getAttribute('data-sub-status')) : cb.getAttribute('data-sub-status');
                 var values = String(cb.getAttribute('data-value') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
                 var base = values[0];
-                var family = base === 'Closed' ? 'closed' : base === 'Pending' ? 'pending' : (base === 'Active' || base === 'ComingSoon' || base === 'Incomplete') ? 'active' : 'notActive';
+                var family = base === 'Closed' ? 'closed' : base === 'Pending' ? 'pending' : (base === 'Active' || base === 'ActiveUnderContract' || base === 'ComingSoon' || base === 'Incomplete') ? 'active' : 'notActive';
                 var items = sub ? [sub] : values;
                 items.forEach(function (v) { if (fam[family].indexOf(v) === -1) fam[family].push(v); });
             });
@@ -32794,12 +32966,20 @@ function emailCurrentCalc() {
             sqft: num($('compSubjectSqft') && $('compSubjectSqft').value),
             floor: num($('compSubjectFloor') && $('compSubjectFloor').value),
             // Monthlies: maintenance or common charges plus taxes per month (mapper totalMonthly = AssociationFee + TaxAnnualAmount / 12)
-            monthly: num($('compSubjectMonthly') && $('compSubjectMonthly').value) || (s.totalMonthly > 0 ? Math.round(s.totalMonthly) : null),
+            monthly: _side === 'sale' ? num($('compSubjectMonthly') && $('compSubjectMonthly').value) : null,
+            rent: _side === 'rent' ? num($('compSubjectMonthly') && $('compSubjectMonthly').value) : null,
             ownership: ($('compSubjectOwnership') && $('compSubjectOwnership').value) || s.ownership || '',
             id: s.id || null, wid: s.wid || null, lid: s.lid || null, listing: _subject,
         };
     }
 
+    function manualSubject() {
+        var f = subjectFacts();
+        if (!f.address) return null;
+        // Presentation-only subject from agent-entered facts. Never a persisted listing or
+        // a fabricated provider identity. Comparables retain their exact Cotality keys.
+        return { id: 'manual-cma-subject', address: f.address, unit: f.unit, neighborhood: f.neighborhood, borough: f.borough, listingCategory: sideCategory(), ownership: f.ownership, beds: f.beds, baths: f.baths, intSqft: f.sqft, floor: f.floor, totalMonthly: f.monthly, price: f.rent, status: 'Agent-entered subject', _manualCmaSubject: true };
+    }
     function baseParams(page) {
         var p = { type: _side === 'rent' ? 'rental' : 'sale' };
         if (page === 'property') {
@@ -32829,7 +33009,7 @@ function emailCurrentCalc() {
             // Monthlies within a tolerance of the subject's (Maya 2026-10-27: a unit with far higher
             // maintenance is not a comparable). The server applies TotalMonthly to the live records.
             var mt = selVal('compMonthlyTolerance');
-            if (mt !== 'any' && f.monthly > 0) {
+            if (_side === 'sale' && mt !== 'any' && f.monthly > 0) {
                 var mp = (num(mt) || 50) / 100;
                 var fr = p.fieldRanges ? JSON.parse(p.fieldRanges) : {};
                 fr.TotalMonthly = { min: String(Math.round(f.monthly * (1 - mp))), max: String(Math.round(f.monthly * (1 + mp))) };
@@ -32847,7 +33027,6 @@ function emailCurrentCalc() {
     // ── Run ────────────────────────────────────────────────────────────────────────────────────
     window.compSearch = function (page) {
         var out = $(PAGES[page]); if (!out) return;
-        _lastPage = page;
         var plan, base;
         try { base = baseParams(page); plan = statusPlan(page); }
         catch (err) { toast(err.message, 'warning'); return; }
@@ -32855,10 +33034,33 @@ function emailCurrentCalc() {
         var targets = page === 'building' ? _buildings.slice() : [null];
         if (page === 'building' && !targets.length) { toast('Add at least one building.', 'warning'); return; }
         var w = windows();
+        _lastPage = page;
+        // A new search invalidates the old valuation and selected set immediately, including while waiting.
+        resetValuation();
+        _results[page] = []; _selected[page] = {}; _sort[page] = null; _manual = {};
+        var epoch = _generation, runId = ++_pageRuns[page], expectedCategory = sideCategory();
         var requests = [];
         targets.forEach(function (addr) {
             plan.forEach(function (fam) {
                 var params = Object.assign({}, base, familyParams(fam, w), { limit: 200 });
+                if (_side === 'rent' && page === 'property') {
+                    var subjectRent = subjectFacts().rent, tolerance = selVal('compMonthlyTolerance');
+                    if (subjectRent > 0 && tolerance !== 'any') {
+                        var pct = (num(tolerance) || 50) / 100;
+                        var lo = Math.max(0, Math.round(subjectRent * (1 - pct))), hi = Math.round(subjectRent * (1 + pct));
+                        if (fam.family === 'closed') {
+                            var fr = params.fieldRanges ? JSON.parse(params.fieldRanges) : {};
+                            fr.ClosePrice = { min: String(lo), max: String(hi) };
+                            params.fieldRanges = JSON.stringify(fr);
+                        } else { params.minPrice = String(lo); params.maxPrice = String(hi); }
+                    }
+                }
+                // For closed sales AND rentals the selected price range is the achieved price, not the original ask.
+                if (fam.family === 'closed' && (params.minPrice != null || params.maxPrice != null)) {
+                    var closeRanges = params.fieldRanges ? JSON.parse(params.fieldRanges) : {};
+                    closeRanges.ClosePrice = Object.assign({}, params.minPrice != null ? { min: params.minPrice } : {}, params.maxPrice != null ? { max: params.maxPrice } : {});
+                    params.fieldRanges = JSON.stringify(closeRanges); delete params.minPrice; delete params.maxPrice;
+                }
                 if (addr) params.address = addr;
                 requests.push({ fam: fam.family, params: params });
             });
@@ -32866,10 +33068,11 @@ function emailCurrentCalc() {
         out.style.display = 'block';
         out.innerHTML = '<div class="text-center py-8"><i class="fas fa-spinner fa-spin text-2xl text-blue-600"></i><p class="text-sm text-gray-600 mt-2">Searching live Cotality — ' + requests.length + ' request' + (requests.length === 1 ? '' : 's') + '…</p></div>';
         var subjectId = _subject ? String(_subject.id) : null;
-        var merged = [], seen = {}, notes = [], refused = [];
+        var merged = [], seen = {}, notes = [], refused = [], wrongSide = false;
         var run = requests.map(function (r) {
             return MallanAPI.idx.search(r.params).then(function (res) {
                 (res && res.listings || []).forEach(function (l) {
+                    if (l.listingCategory !== expectedCategory) { wrongSide = true; return; }
                     if (seen[l.id] || String(l.id) === subjectId) return;
                     seen[l.id] = true; l._compFamily = r.fam; merged.push(l);
                 });
@@ -32882,6 +33085,8 @@ function emailCurrentCalc() {
             });
         });
         Promise.all(run).then(function () {
+            if (epoch !== _generation || runId !== _pageRuns[page] || expectedCategory !== sideCategory()) return;
+            if (wrongSide) { merged = []; refused.push('Cotality returned a transaction type outside this CMA. Run the search again.'); }
             if (typeof listings !== 'undefined' && Array.isArray(listings)) merged.forEach(function (l) { if (!listings.some(function (x) { return x.id === l.id; })) listings.push(l); });
             _results[page] = merged;
             _selected[page] = {};
@@ -32894,7 +33099,7 @@ function emailCurrentCalc() {
 
     // ── Results ────────────────────────────────────────────────────────────────────────────────
     function famLabel(f) { return f === 'closed' ? (_side === 'rent' ? 'Rented' : 'Sold') : f === 'pending' ? (_side === 'rent' ? 'Lease signed' : 'In contract') : f === 'active' ? 'On market' : 'Not active'; }
-    function rowPrice(l) { return l.status === 'CLOSED' && l.closePrice ? l.closePrice : l.price; }
+    function rowPrice(l) { return l.status === 'CLOSED' ? (Number(l.closePrice) > 0 ? Number(l.closePrice) : null) : (Number(l.price) > 0 ? Number(l.price) : null); }
     function rowDate(l) { if (l.status === 'CLOSED' && l.closedDate) return String(l.closedDate).slice(0, 10); if (l.status === 'PENDING' && l.contractDate) return String(l.contractDate).slice(0, 10); return l.listedDateIso || l.listedDate || ''; }
     function psf(l) { var p = rowPrice(l); return p && l.intSqft ? Math.round(p / l.intSqft) : null; }
     var COLS = [
@@ -32930,8 +33135,8 @@ function emailCurrentCalc() {
         _sort[page] = s && s.key === key ? { key: key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key: key, dir: key === 'price' || key === 'date' || key === 'psf' ? 'desc' : 'asc' };
         renderResults(page, _results[page]._meta || {});
     };
-    window.compToggle = function (page, id) { if (_selected[page][id]) delete _selected[page][id]; else _selected[page][id] = true; renderStats(page); renderAdjustments(page); };
-    window.compSelectAll = function (page, on) { _selected[page] = {}; if (on) _results[page].forEach(function (l) { _selected[page][l.id] = true; }); renderResults(page, _results[page]._meta || {}); };
+    window.compToggle = function (page, id) { if (_selected[page][id]) delete _selected[page][id]; else _selected[page][id] = true; resetValuation(); renderStats(page); renderAdjustments(page); };
+    window.compSelectAll = function (page, on) { _selected[page] = {}; if (on) _results[page].forEach(function (l) { _selected[page][l.id] = true; }); resetValuation(); renderResults(page, _results[page]._meta || {}); };
     window.compOpen = function (id) { if (typeof showListingDetail === 'function') showListingDetail(id); };
 
     function selectedRows(page) { return _results[page].filter(function (l) { return _selected[page][l.id]; }); }
@@ -32944,12 +33149,21 @@ function emailCurrentCalc() {
         return { n: rows.length, avgPrice: avg(prices), median: median, low: prices[0] || null, high: prices[prices.length - 1] || null, avgPsf: avg(psfs), avgDom: avg(doms) };
     }
     function statsHtml(page) {
-        var s = stats(selectedRows(page));
+        var rows = selectedRows(page);
+        var achieved = rows.filter(function (l) { return l.status === 'CLOSED' && rowPrice(l) != null; });
+        var asking = rows.filter(function (l) { return l.status !== 'CLOSED' && rowPrice(l) != null; });
         var cell = function (label, v) { return '<div class="text-center px-3"><div class="text-[10px] uppercase tracking-wide text-gray-500">' + label + '</div><div class="text-sm font-semibold text-gray-900">' + v + '</div></div>'; };
-        return '<div id="compStats-' + page + '" class="flex flex-wrap items-center gap-2 py-2 border-t border-b bg-gray-50 rounded">' +
-            cell('Selected', s.n) + cell('Average', money(s.avgPrice)) + cell('Median', money(s.median)) + cell('Range', (s.low ? money(s.low) + ' – ' + money(s.high) : '--')) +
-            cell('Avg $/SF', s.avgPsf ? '$' + Math.round(s.avgPsf).toLocaleString() : '--') + cell('Avg DOM', s.avgDom != null ? Math.round(s.avgDom) + ' days' : '--') +
-            (_valuation && page === _lastPage ? cell('CMA estimate', money(_valuation.estimated) + ' <span class="text-[10px] text-gray-500">(' + money(_valuation.low) + ' – ' + money(_valuation.high) + ')</span>') : '') + '</div>';
+        function line(label, subset) {
+            var st = stats(subset);
+            return '<div class="flex flex-wrap items-center gap-2 py-2"><strong class="text-xs px-3">' + label + ' (' + subset.length + ')</strong>' +
+                cell('Average', money(st.avgPrice)) + cell('Median', money(st.median)) + cell('Range', st.low ? money(st.low) + ' – ' + money(st.high) : '--') +
+                cell('Avg $/SF', st.avgPsf ? money(st.avgPsf) : '--') + cell('Avg DOM', st.avgDom != null ? Math.round(st.avgDom) + ' days' : '--') + '</div>';
+        }
+        return '<div id="compStats-' + page + '" class="border-t border-b bg-gray-50 rounded">' +
+            '<p class="text-xs px-3 pt-2">' + rows.length + ' selected · ' + (rows.length - achieved.length - asking.length) + ' missing price evidence</p>' +
+            line(_side === 'rent' ? 'Closed rental evidence ($/mo)' : 'Closed sale evidence', achieved) +
+            line(_side === 'rent' ? 'Asking rent context ($/mo)' : 'Asking price context', asking) +
+            (_valuation && page === _lastPage ? cell(_side === 'rent' ? 'CMA monthly rent estimate' : 'CMA sale estimate', money(_valuation.estimated) + ' <span class="text-[10px] text-gray-500">(' + money(_valuation.low) + ' – ' + money(_valuation.high) + ')</span>') : '') + '</div>';
     }
     function renderStats(page) { var el = $('compStats-' + page); if (el) el.outerHTML = statsHtml(page); }
 
@@ -32966,7 +33180,7 @@ function emailCurrentCalc() {
             '<button onclick="compSelectAll(\'' + page + '\', true)" class="px-2.5 py-1.5 text-xs border rounded hover:bg-gray-50">Select all</button>' +
             '<button onclick="compSelectAll(\'' + page + '\', false)" class="px-2.5 py-1.5 text-xs border rounded hover:bg-gray-50">Clear</button>' +
             '<button onclick="compGenerateReport()" class="px-3 py-1.5 text-xs bg-gray-900 text-white rounded hover:bg-gray-800"><i class="fas fa-file-alt mr-1"></i>Reports</button>' +
-            '<button onclick="compSaveCma()" class="px-3 py-1.5 text-xs bg-blue-600 text-white rounded hover:bg-blue-700" ' + (_subject ? '' : 'title="Set a subject property first (Subject Property method)" disabled') + '><i class="fas fa-chart-bar mr-1"></i>Value subject &amp; save CMA</button>' +
+            '<button onclick="compSaveCma()" class="px-3 py-1.5 text-xs bg-blue-600 text-white rounded hover:bg-blue-700" ' + ((_subject || (page === 'property' && subjectFacts().address)) ? '' : 'title="Set a subject property first (Subject Property method)" disabled') + '><i class="fas fa-chart-bar mr-1"></i>Value subject &amp; save CMA</button>' +
             '</div></div>';
         if (meta.refused && meta.refused.length) h += '<div class="mb-3 p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800"><strong>Not searched:</strong> ' + meta.refused.map(esc).join(' · ') + '</div>';
         if (meta.notes && meta.notes.length) h += '<div class="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">' + meta.notes.map(esc).join(' · ') + '</div>';
@@ -32977,16 +33191,17 @@ function emailCurrentCalc() {
         h += statsHtml(page);
         h += '<div class="overflow-x-auto mt-3"><table class="w-full text-xs"><thead><tr class="border-b bg-gray-50 text-left">' +
             '<th class="px-2 py-2"><input type="checkbox" checked onchange="compSelectAll(\'' + page + '\', this.checked)" title="Select all"></th>';
-        COLS.forEach(function (c) {
+        var visibleCols = COLS.filter(function(c) { return _side !== 'rent' || c.key !== 'monthly'; });
+        visibleCols.forEach(function (c) {
             var s = _sort[page]; var arrow = s && s.key === c.key ? (s.dir === 'asc' ? ' ▲' : ' ▼') : '';
-            h += '<th class="px-2 py-2 cursor-pointer whitespace-nowrap hover:text-blue-700' + (c.num ? ' text-right' : '') + '" onclick="compSort(\'' + page + '\',\'' + c.key + '\')">' + c.label + arrow + '</th>';
+            h += '<th class="px-2 py-2 cursor-pointer whitespace-nowrap hover:text-blue-700' + (c.num ? ' text-right' : '') + '" onclick="compSort(\'' + page + '\',\'' + c.key + '\')">' + (c.key === 'price' && _side === 'rent' ? 'Rent/mo' : c.label) + arrow + '</th>';
         });
         h += '<th class="px-2 py-2"></th></tr></thead><tbody>';
         rows.forEach(function (l, i) {
             var on = !!_selected[page][l.id];
             h += '<tr class="border-b hover:bg-blue-50 ' + (i % 2 ? 'bg-gray-50/50' : '') + (on ? '' : ' opacity-60') + '">' +
                 '<td class="px-2 py-1.5"><input type="checkbox" ' + (on ? 'checked' : '') + ' onchange="compToggle(\'' + page + '\',\'' + esc(l.id) + '\')"></td>';
-            COLS.forEach(function (c) {
+            visibleCols.forEach(function (c) {
                 var v = c.fmt ? c.fmt(l) : esc(c.val(l) == null ? '--' : c.val(l));
                 if (c.key === 'status') v = '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold ' + (l.status === 'CLOSED' ? 'bg-green-100 text-green-800' : l.status === 'PENDING' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800') + '">' + esc(l.status) + '</span>';
                 if (c.key === 'address') v = '<a href="#" onclick="compOpen(\'' + esc(l.id) + '\');return false;" class="font-medium text-gray-900 hover:text-blue-700">' + v + '</a><div class="text-[10px] text-gray-400">' + esc(l.lid || '') + '</div>';
@@ -32995,7 +33210,7 @@ function emailCurrentCalc() {
             h += '<td class="px-2 py-1.5"><button onclick="compOpen(\'' + esc(l.id) + '\')" class="text-blue-600 hover:underline">Open</button></td></tr>';
         });
         h += '</tbody></table></div>';
-        h += '<p class="text-[10px] text-gray-400 mt-2">Prices: close price for sold or rented listings, list price otherwise. Days on market derived from Cotality OnMarketDate. For internal reference only; not an appraisal.</p>';
+        h += '<p class="text-[10px] text-gray-400 mt-2">Prices: close price for sold or rented listings, list price otherwise. Days on market derived from Cotality OnMarketDate. Comparative market analysis; not an appraisal.</p>';
         h += '<div id="compAdjust-' + page + '"></div>';
         out.innerHTML = h;
         renderAdjustments(page);
@@ -33012,7 +33227,7 @@ function emailCurrentCalc() {
         return lines;
     }
     function adjustmentsHtml(page) {
-        if (page !== 'property' || !_subject) return '';
+        if (page !== 'property' || !subjectFacts().address) return '';
         var rows = selectedRows(page);
         var h = '<div class="mt-6 border-t pt-4">' +
             '<div class="flex items-center justify-between flex-wrap gap-2 mb-2"><h4 class="font-semibold text-gray-900 text-sm">Broker Price Opinion — adjustments</h4>' +
@@ -33020,6 +33235,7 @@ function emailCurrentCalc() {
         // Rules the agent picks (variations)
         h += '<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">';
         Object.keys(RATE_OPTIONS).forEach(function (k) {
+            if (_side === 'rent' && k === 'monthly_per_100') return;
             h += '<label class="text-[11px] text-gray-600">' + esc(RATE_OPTIONS[k].label) + '<select class="w-full border rounded px-2 py-1 text-xs mt-0.5" onchange="compSetRate(\'' + k + '\', this.value)">' + opt(RATE_OPTIONS[k].options, _rates[k]) + '</select></label>';
         });
         h += '</div>';
@@ -33028,12 +33244,12 @@ function emailCurrentCalc() {
         h += '<div class="overflow-x-auto"><table class="w-full text-xs"><thead><tr class="border-b bg-gray-50 text-left">' +
             '<th class="px-2 py-1.5">Comparable</th><th class="px-2 py-1.5">Live facts (Cotality)</th>';
         MANUAL_VARS.forEach(function (v) { h += '<th class="px-2 py-1.5 whitespace-nowrap">' + esc(v.label) + '</th>'; });
-        h += '<th class="px-2 py-1.5">Other $ (+/−)</th>' + (Object.keys(_lastComps).length ? '<th class="px-2 py-1.5 text-right">Net adj.</th><th class="px-2 py-1.5 text-right">Adjusted</th><th class="px-2 py-1.5 text-right">Weight</th>' : '') + '</tr></thead><tbody>';
+        h += '<th class="px-2 py-1.5">Other $ (+/−)</th>' + (Object.keys(_lastComps).length ? '<th class="px-2 py-1.5 text-right">Net adj.</th><th class="px-2 py-1.5 text-right">Adjusted</th><th class="px-2 py-1.5 text-right">Similarity</th>' : '') + '</tr></thead><tbody>';
         rows.forEach(function (l) {
             var wid = String(l.wid || l.id); var m = _manual[wid] || {}; var priced = _lastComps[wid];
-            var facts = [l.intSqft ? Number(l.intSqft).toLocaleString() + ' SF' : 'SF —', l.totalMonthly > 0 ? money(l.totalMonthly) + '/mo' : 'monthlies —', l.floor ? 'floor ' + esc(l.floor) : '', l.exposures ? 'exp. ' + esc(l.exposures) : '', l.View ? 'view ' + esc(l.View) : '', l.PatioAndPorchFeatures ? 'outdoor ' + esc(l.PatioAndPorchFeatures) : '', l.yearBuilt ? 'built ' + esc(l.yearBuilt) : ''].filter(Boolean).join(' · ');
+            var facts = [l.intSqft ? Number(l.intSqft).toLocaleString() + ' SF' : 'SF —', _side === 'sale' ? (l.totalMonthly > 0 ? money(l.totalMonthly) + '/mo' : 'monthlies —') : '', l.floor ? 'floor ' + esc(l.floor) : '', l.exposures ? 'exp. ' + esc(l.exposures) : '', l.View ? 'view ' + esc(l.View) : '', l.PatioAndPorchFeatures ? 'outdoor ' + esc(l.PatioAndPorchFeatures) : '', l.yearBuilt ? 'built ' + esc(l.yearBuilt) : ''].filter(Boolean).join(' · ');
             h += '<tr class="border-b align-top"><td class="px-2 py-1.5 whitespace-nowrap"><div class="font-medium">' + esc(l.address) + (l.unit ? ' #' + esc(l.unit) : '') + '</div><div class="text-[10px] text-gray-500">' + esc(l.status) + ' · ' + money(rowPrice(l)) + '</div></td>' +
-                '<td class="px-2 py-1.5 text-[10px] text-gray-600 max-w-[16rem]">' + facts + '</td>';
+                '<td class="px-2 py-1.5 text-[10px] text-gray-600 max-w-[16rem]">' + facts + (priced && priced.data_note ? '<div class="text-amber-700 mt-1">' + esc(priced.data_note) + '</div>' : '') + '</td>';
             MANUAL_VARS.forEach(function (v) {
                 h += '<td class="px-1 py-1.5"><select class="border rounded px-1 py-1 text-[11px]" onchange="compSetManual(\'' + esc(wid) + '\',\'' + v.key + '\', this.value)">' + opt(v.steps, m[v.key] || 0) + '</select>' +
                     (v.fact && v.fact(l) ? '<div class="text-[10px] text-gray-400 mt-0.5">' + esc(v.fact(l)) + '</div>' : '') + '</td>';
@@ -33051,20 +33267,21 @@ function emailCurrentCalc() {
         h += '</tbody></table></div>';
         // The broker's own opinion (prints on the CMA report)
         h += '<div class="grid grid-cols-1 md:grid-cols-3 gap-2 mt-3">' +
-            '<label class="text-[11px] text-gray-600">Suggested list price<input type="number" step="1000" value="' + esc(_opinion.list_price) + '" class="w-full border rounded px-2 py-1 text-xs mt-0.5" onchange="compSetOpinion(\'list_price\', this.value)"></label>' +
-            '<label class="text-[11px] text-gray-600">Expected sale price (90 days)<input type="number" step="1000" value="' + esc(_opinion.sale_price_90) + '" class="w-full border rounded px-2 py-1 text-xs mt-0.5" onchange="compSetOpinion(\'sale_price_90\', this.value)"></label>' +
+            '<label class="text-[11px] text-gray-600">' + (_side === 'rent' ? 'Suggested asking rent ($/mo)' : 'Suggested list price') + '<input type="number" step="' + (_side === 'rent' ? '50' : '1000') + '" value="' + esc(_opinion.list_price) + '" class="w-full border rounded px-2 py-1 text-xs mt-0.5" onchange="compSetOpinion(\'list_price\', this.value)"></label>' +
+            '<label class="text-[11px] text-gray-600">' + (_side === 'rent' ? 'Expected achieved rent ($/mo)' : 'Expected sale price (90 days)') + '<input type="number" step="' + (_side === 'rent' ? '50' : '1000') + '" value="' + esc(_opinion.sale_price_90) + '" class="w-full border rounded px-2 py-1 text-xs mt-0.5" onchange="compSetOpinion(\'sale_price_90\', this.value)"></label>' +
             '<label class="text-[11px] text-gray-600">Comments for the report<input type="text" value="' + esc(_opinion.comments) + '" class="w-full border rounded px-2 py-1 text-xs mt-0.5" onchange="compSetOpinion(\'comments\', this.value)"></label></div>' +
             '<p class="text-[10px] text-gray-400 mt-2">Rules and lines are saved with the CMA ("Value subject &amp; save CMA") and printed in the report\'s comparison grid. Condition is not served by Cotality (PropertyCondition is suppressed); exposure, view and outdoor space are the live values.</p></div>';
         return h;
     }
     function renderAdjustments(page) { var el = $('compAdjust-' + page); if (el) el.innerHTML = adjustmentsHtml(page); }
-    window.compSetRate = function (key, value) { _rates[key] = Number(value) || 0; if (Object.keys(_lastComps).length) { _lastComps = {}; renderAdjustments(_lastPage || 'property'); toast('Rule changed — value the subject again to re-price the comparables.', 'info'); } };
+    window.compSetRate = function (key, value) { _revision++; _rates[key] = _side === 'rent' && key === 'monthly_per_100' ? 0 : Number(value) || 0; if (_valuation || Object.keys(_lastComps).length) { resetValuation(); renderStats(_lastPage || 'property'); renderAdjustments(_lastPage || 'property'); toast('Rule changed — value the subject again to re-price the comparables.', 'info'); } };
     window.compSetManual = function (wid, key, value) {
+        _revision++;
         if (!_manual[wid]) _manual[wid] = {};
         _manual[wid][key] = key === 'other_note' ? String(value || '') : (Number(value) || 0);
-        if (Object.keys(_lastComps).length) { _lastComps = {}; renderAdjustments(_lastPage || 'property'); }
+        if (_valuation || Object.keys(_lastComps).length) { resetValuation(); renderStats(_lastPage || 'property'); renderAdjustments(_lastPage || 'property'); }
     };
-    window.compSetOpinion = function (key, value) { _opinion[key] = key === 'comments' ? String(value || '') : (value === '' ? '' : Number(value) || ''); };
+    window.compSetOpinion = function (key, value) { _revision++; _opinion[key] = key === 'comments' ? String(value || '') : (value === '' ? '' : Number(value) || ''); };
     function pricedSet(comps) {
         _lastComps = {};
         (comps || []).forEach(function (c) { _lastComps[String(c.listing_key)] = c; });
@@ -33079,10 +33296,20 @@ function emailCurrentCalc() {
         if (!q) { toast('Enter an address, building name or RLS ID.', 'warning'); return; }
         var params = /^RLS\d+$/i.test(q) ? { listingId: q.toUpperCase(), status: '*', limit: 10 } : { address: q, status: '*', limit: 25 };
         if (unit && !params.listingId) params.unit = unit;
+        if (_saving) { toast('Wait for the current CMA save to finish.', 'info'); return; }
+        dropSubject(true);
+        params.type = sideCategory();
+        var lookup = ++_lookupRun, lookupSide = sideCategory();
         card.classList.remove('hidden');
         card.innerHTML = '<div class="text-xs text-gray-500"><i class="fas fa-spinner fa-spin mr-1"></i>Looking up in live Cotality…</div>';
         MallanAPI.idx.search(params).then(function (res) {
-            var rows = (res && res.listings) || [];
+            if (lookup !== _lookupRun || lookupSide !== sideCategory()) return;
+            var returned = (res && res.listings) || [];
+            if (returned.some(function (l) { return l.listingCategory !== lookupSide; })) {
+                card.innerHTML = '<div class="p-3 bg-red-50 border border-red-200 rounded text-xs">The lookup returned the wrong transaction side. Search again.</div>';
+                return;
+            }
+            var rows = returned;
             if (!rows.length) {
                 card.innerHTML = '<div class="p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">Not found in live Cotality. Enter the subject facts below and search comparables by neighborhood.</div>';
                 _subject = null; return;
@@ -33091,18 +33318,20 @@ function emailCurrentCalc() {
             _candidates = rows;
             if (rows.length === 1) { compUseSubject(rows[0].id); return; }
             card.innerHTML = '<p class="text-xs text-gray-600 mb-1">' + rows.length + ' listings match — pick the subject:</p><div class="border rounded divide-y max-h-56 overflow-y-auto">' + rows.map(function (l) {
-                return '<div class="flex items-center justify-between gap-2 px-2 py-1.5 text-xs"><div><span class="font-medium">' + esc(l.address) + (l.unit ? ' #' + esc(l.unit) : '') + '</span> <span class="text-gray-500">' + esc(l.status) + ' · ' + money(l.status === 'CLOSED' && l.closePrice ? l.closePrice : l.price) + ' · ' + esc(l.listingCategory) + ' · ' + esc(l.lid) + '</span></div>' +
+                return '<div class="flex items-center justify-between gap-2 px-2 py-1.5 text-xs"><div><span class="font-medium">' + esc(l.address) + (l.unit ? ' #' + esc(l.unit) : '') + '</span> <span class="text-gray-500">' + esc(l.status) + ' · ' + money(rowPrice(l)) + ' · ' + esc(l.listingCategory) + ' · ' + esc(l.lid) + '</span></div>' +
                     '<button onclick="compUseSubject(\'' + esc(l.id) + '\')" class="px-2 py-1 bg-gray-900 text-white rounded text-[10px]">Use</button></div>';
             }).join('') + '</div>';
-        }).catch(function (err) { card.innerHTML = '<div class="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800">Lookup failed: ' + esc(err && err.message) + '</div>'; });
+        }).catch(function (err) { if (lookup === _lookupRun && lookupSide === sideCategory()) card.innerHTML = '<div class="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-800">Lookup failed: ' + esc(err && err.message) + '</div>'; });
     };
 
     window.compUseSubject = function (id) {
         var l = _candidates.filter(function (x) { return String(x.id) === String(id); })[0] || (typeof listings !== 'undefined' ? listings.filter(function (x) { return String(x.id) === String(id); })[0] : null);
-        if (!l) return;
-        _subject = l; _valuation = null;
-        if (l.listingCategory === 'rental' && _side !== 'rent') toggleCompSaleRent('rent');
-        if (l.listingCategory === 'sale' && _side !== 'sale') toggleCompSaleRent('sale');
+        if (!l || _saving || (l.listingCategory !== 'sale' && l.listingCategory !== 'rental')) return;
+        if (l.listingCategory === 'rental' && _side !== 'rent' && !toggleCompSaleRent('rent')) return;
+        if (l.listingCategory === 'sale' && _side !== 'sale' && !toggleCompSaleRent('sale')) return;
+        _lookupRun++;
+        resetResults(true);
+        _subject = l;
         if ($('compPropertyAddress')) {
             $('compPropertyAddress').value = l.address || '';
             // The building behind the subject, inside the address field (field-box.js): live Cotality facts
@@ -33111,20 +33340,21 @@ function emailCurrentCalc() {
         if ($('compPropertyUnit')) $('compPropertyUnit').value = l.unit || '';
         var set = function (id, v) { var el = $(id); if (el) el.value = v == null || v === '' ? '' : v; };
         set('compSubjectBeds', l.beds); set('compSubjectBaths', l.baths); set('compSubjectSqft', l.intSqft); set('compSubjectFloor', l.floor);
-        set('compSubjectMonthly', l.totalMonthly > 0 ? Math.round(l.totalMonthly) : (l.maintCC > 0 ? Math.round(l.maintCC) : ''));
+        set('compSubjectMonthly', _side === 'rent' ? rowPrice(l) : (l.totalMonthly > 0 ? Math.round(l.totalMonthly) : (l.maintCC > 0 ? Math.round(l.maintCC) : '')));
         var own = $('compSubjectOwnership'); if (own) own.value = Array.prototype.some.call(own.options, function (o) { return o.value === l.ownership; }) ? l.ownership : '';
+        removeAllTags('compSubjectNeighborhoodTags');
         if (typeof clearAllNeighborhoods === 'function' && typeof selectNeighborhood === 'function' && l.neighborhood) {
             var tags = $('compSubjectNeighborhoodTags'); if (tags) tags.innerHTML = '';
-            removeAllTags('compSubjectNeighborhoodTags');
             selectNeighborhood(l.neighborhood, l.borough || '', false, '', 'compSubjectNeighborhoodTags');
         }
         var card = $('compSubjectCard'); card.classList.remove('hidden');
         card.innerHTML = '<div class="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs">' +
             '<div class="flex items-center justify-between"><span class="font-semibold text-gray-900">' + esc(l.address) + (l.unit ? ' #' + esc(l.unit) : '') + '</span><span class="text-gray-500">' + esc(l.lid) + '</span></div>' +
-            '<div class="text-gray-700 mt-1">' + esc(l.status) + ' · ' + money(l.status === 'CLOSED' && l.closePrice ? l.closePrice : l.price) + ' · ' + (l.beds || 0) + ' BR / ' + (l.baths || 0) + ' BA' + (l.intSqft ? ' · ' + Number(l.intSqft).toLocaleString() + ' SF' : '') + (l.floor ? ' · floor ' + esc(l.floor) : '') +
+            '<div class="text-gray-700 mt-1">' + esc(l.status) + ' · ' + money(rowPrice(l)) + ' · ' + (l.beds || 0) + ' BR / ' + (l.baths || 0) + ' BA' + (l.intSqft ? ' · ' + Number(l.intSqft).toLocaleString() + ' SF' : '') + (l.floor ? ' · floor ' + esc(l.floor) : '') +
             (l.listingCategory !== 'rental' && l.totalMonthly > 0 ? ' · ' + money(l.totalMonthly) + '/mo' : '') + '</div>' +
             '<div class="text-gray-500 mt-1">' + esc(l.neighborhood || '') + (l.borough ? ', ' + esc(l.borough) : '') + (l.ownership ? ' · ' + esc(l.ownership) : '') + (l.buildingName ? ' · ' + esc(l.buildingName) : '') + '</div>' +
-            '<div class="mt-2 flex gap-2"><button onclick="compOpen(\'' + esc(l.id) + '\')" class="text-blue-600 hover:underline">Open listing</button></div></div>';
+            (l._restoredCmaSubject && !l._savedOnlyCmaSubject ? '<div class="text-gray-500 mt-1">Current listing reference; the subject fields below are the saved CMA facts.</div>' : '') +
+            (l._manualCmaSubject || l._savedOnlyCmaSubject ? '' : '<div class="mt-2 flex gap-2"><button onclick="compOpen(\'' + esc(l.id) + '\')" class="text-blue-600 hover:underline">Open listing</button></div>') + '</div>';
     };
     function removeAllTags(tagsId) {
         if (typeof getSelectedNeighborhoods !== 'function' || typeof removeNeighborhoodTag !== 'function') return;
@@ -33177,37 +33407,42 @@ function emailCurrentCalc() {
         var page = _lastPage;
         if (!page || !_results[page].length) { toast('Run a comparable search first.', 'warning'); return; }
         var comps = selectedRows(page);
-        if (!comps.length) { toast('Select at least one comparable.', 'warning'); return; }
-        var list = (_subject ? [_subject] : []).concat(comps).slice(0, 250);
+        if (!comps.length || comps.some(function (l) { return !sameSide(l); }) || (_subject && !sameSide(_subject))) { toast('Select comparables on this transaction side.', 'warning'); return; }
+        // A keyless saved subject is still agent-entered facts, not a provider listing.
+        var reportSubject = _subject && !_subject._manualCmaSubject ? _subject : ((_subject || page === 'property') ? manualSubject() : null);
+        var list = (reportSubject ? [reportSubject] : []).concat(comps).slice(0, 250);
         if (typeof reportState !== 'undefined') {
-            reportState.cmaSubjectId = _subject ? _subject.id : null; reportState.cmaValuation = _valuation;
+            reportState.cmaSubjectId = reportSubject ? reportSubject.id : null; reportState.cmaValuation = _valuation;
             // The priced comparables (adjustment lines) for the report's comparison grid, when the CMA was valued
             reportState.cmaComps = Object.keys(_lastComps).length ? comps.map(function (l) { return _lastComps[String(l.wid || l.id)]; }).filter(Boolean) : [];
-            reportState.cmaRates = Object.assign({}, _rates); reportState.cmaOpinion = Object.assign({}, _opinion); reportState.cmaSubjectFacts = _subject ? subjectFacts() : null;
+            reportState.cmaRates = Object.assign({}, _rates); reportState.cmaOpinion = Object.assign({}, _opinion); reportState.cmaSubjectFacts = reportSubject ? subjectFacts() : null;
         }
+        window._compReportListings = list;
         window._reportSourceListings = list;
         if (typeof openReportsModal === 'function') openReportsModal(list.map(function (l) { return l.id; }));
-        if (_subject && typeof reportState !== 'undefined') {
+        if (reportSubject && typeof reportState !== 'undefined') {
             var cmaTile = document.querySelector('#reportsModal .report-tile[data-value="cma"]');
             if (cmaTile && typeof cmaTile.click === 'function') cmaTile.click();
         }
     };
 
     window.compSaveCma = function () {
-        if (!_subject) { toast('Set a subject property first.', 'warning'); return; }
         var page = _lastPage || 'property';
+        if ((_subject && !sameSide(_subject)) || (!_subject && (page !== 'property' || !subjectFacts().address))) { toast('Set a subject property for the selected sale or rental side first.', 'warning'); return; }
         var comps = selectedRows(page);
-        if (!comps.length) { toast('Select at least one comparable.', 'warning'); return; }
+        if (!comps.length || comps.some(function (l) { return !sameSide(l); })) { toast('Select comparables on this transaction side.', 'warning'); return; }
+        if (comps.some(function (l) { return !l.wid; })) { toast('A comparable has no verified listing key. Run the live search again.', 'warning'); return; }
         var f = subjectFacts(); var w = windows();
         var body = {
             property_address: f.address, unit: f.unit || undefined, borough: f.borough || undefined, neighborhood: f.neighborhood || undefined,
             listing_type: _side === 'rent' ? 'rental' : 'sale', property_type: f.ownership || undefined,
             bedrooms: f.beds != null ? f.beds : undefined, bathrooms: f.baths != null ? f.baths : undefined, living_area: f.sqft || undefined, floor: f.floor != null ? f.floor : undefined,
-            monthly_cost: f.monthly || undefined,
+            monthly_cost: _side === 'sale' ? f.monthly || undefined : undefined,
+            subject_rent: _side === 'rent' ? f.rent || undefined : undefined,
             subject_listing_key: f.wid || undefined, comp_listing_keys: comps.map(function (l) { return l.wid; }).filter(Boolean),
             months: Math.max(1, Math.round(w.soldDays / 30)), include_active: comps.some(function (l) { return l.status !== 'CLOSED'; }),
             // Broker Price Opinion: the agent's rules, per-comparable lines and price opinion travel with the record
-            rates: Object.assign({}, _rates),
+            rates: Object.assign({}, _rates, _side === 'rent' ? { monthly_per_100: 0 } : {}),
             manual: (function () { var m = {}; comps.forEach(function (l) { var wid = String(l.wid || l.id); var lines = manualLines(wid); if (lines.length) m[wid] = lines; }); return m; })(),
             opinion: { list_price: _opinion.list_price || undefined, sale_price_90: _opinion.sale_price_90 || undefined, comments: _opinion.comments || undefined },
         };
@@ -33222,7 +33457,9 @@ function emailCurrentCalc() {
             saveBtns.forEach(function (b) { b.disabled = false; b.classList.remove('opacity-60'); b.innerHTML = '<i class="fas fa-chart-bar mr-1"></i>Value subject &amp; save CMA'; });
         };
         toast('Valuing the subject on live Cotality…', 'info');
+        var saveGeneration = _generation, saveRevision = _revision;
         MallanAPI.cma.create(body).then(function (res) {
+            if (saveGeneration !== _generation || saveRevision !== _revision || page !== _lastPage) { done(); toast('CMA saved; open it from Saved CMAs.', 'success'); return; }
             _valuation = res && res.valuation ? res.valuation : null;
             _lastCmaId = res && res.item ? res.item.id : null;
             if (typeof reportState !== 'undefined') reportState.cmaValuation = _valuation;
@@ -33285,27 +33522,39 @@ function emailCurrentCalc() {
 
     window.compLoadCma = function (id) {
         toast('Opening CMA #' + id + '…', 'info');
+        if (_saving) { toast('Wait for the current CMA save to finish.', 'info'); return; }
+        var savedLookup = ++_lookupRun;
         MallanAPI.cma.get(id).then(function (res) {
+            if (savedLookup !== _lookupRun) return;
             var it = res && res.item; if (!it) { toast('CMA #' + id + ' not found.', 'error'); return; }
             var sd = it.subject_details || {};
             var panel = $('compSavedCmaPanel'); if (panel) panel.classList.add('hidden');
-            toggleCompSaleRent(sd.listing_type === 'rental' ? 'rent' : 'sale');
+            if (!toggleCompSaleRent(sd.listing_type === 'rental' ? 'rent' : 'sale')) return;
+            var reopenGeneration = _generation, reopenSide = sideCategory(), reopenLookup = _lookupRun;
             if (typeof openCompPage === 'function') openCompPage('property');
-            // The subject as saved; its live record is fetched for the card and "Open listing" when Cotality still has it
+            // The saved subject facts are the valuation's inputs. A matching current provider
+            // record may supply the source link/media, but cannot replace the saved facts.
+            var savedMonthly = num(reopenSide === 'rental' ? sd.subject_rent : sd.monthly_cost);
             var subject = {
                 id: 'CMA-' + it.id, lid: '', wid: sd.subject_listing_key || null, address: it.property_address || '', unit: sd.unit || '',
                 neighborhood: it.neighborhood || '', borough: it.borough || '', beds: sd.bedrooms, baths: sd.bathrooms, intSqft: sd.living_area, floor: sd.floor,
-                ownership: sd.property_type || '', status: '', price: null, listingCategory: sd.listing_type === 'rental' ? 'rental' : 'sale', buildingName: '',
+                ownership: sd.property_type || '', status: sd.subject_listing_key ? 'Saved CMA subject' : 'Agent-entered subject',
+                price: reopenSide === 'rental' ? savedMonthly : null, totalMonthly: reopenSide === 'sale' ? savedMonthly : null,
+                listingCategory: reopenSide, buildingName: '', _manualCmaSubject: !sd.subject_listing_key,
+                _savedOnlyCmaSubject: true, _restoredCmaSubject: true,
             };
             var comps = (it.comps || []).map(rowFromSavedComp);
             var showSaved = function () {
+                if (reopenGeneration !== _generation || reopenSide !== sideCategory() || reopenLookup !== _lookupRun) return;
                 _candidates = [subject]; compUseSubject(subject.id);
-                if (sd.monthly_cost > 0 && $('compSubjectMonthly') && !$('compSubjectMonthly').value) $('compSubjectMonthly').value = sd.monthly_cost;
+                // Explicitly restore blank as blank; do not substitute a newer asking price.
+                if ($('compSubjectMonthly')) $('compSubjectMonthly').value = savedMonthly > 0 ? String(savedMonthly) : '';
                 _results.property = comps; _selected.property = {}; comps.forEach(function (l) { _selected.property[l.id] = true; });
                 _sort.property = null; _lastPage = 'property'; _lastCmaId = it.id;
                 _valuation = it.estimated_value != null ? { estimated: Number(it.estimated_value), low: Number(it.price_range_low), high: Number(it.price_range_high) } : null;
                 // The rules, lines and opinion as saved (older records carry none → the defaults)
                 _rates = Object.assign({}, DEFAULT_RATES, sd.rates && typeof sd.rates === 'object' ? sd.rates : {});
+                if (_side === 'rent') _rates.monthly_per_100 = 0;
                 _manual = {};
                 Object.keys(sd.manual && typeof sd.manual === 'object' ? sd.manual : {}).forEach(function (wid) {
                     var m = {}; (sd.manual[wid] || []).forEach(function (line) {
@@ -33325,9 +33574,22 @@ function emailCurrentCalc() {
                 toast('CMA #' + it.id + ' opened: ' + comps.length + ' comps, estimate ' + (_valuation ? money(_valuation.estimated) : '--'), 'success');
             };
             if (subject.wid && subject.address) {
-                MallanAPI.idx.search({ address: subject.address, unit: subject.unit || undefined, status: '*', limit: 25 }).then(function (r) {
-                    var live = ((r && r.listings) || []).filter(function (l) { return String(l.wid) === String(subject.wid); })[0];
-                    if (live) subject = live;
+                MallanAPI.idx.search({ type: reopenSide, address: subject.address, unit: subject.unit || undefined, status: '*', limit: 25 }).then(function (r) {
+                    if (reopenGeneration !== _generation || reopenSide !== sideCategory() || reopenLookup !== _lookupRun) return;
+                    var live = ((r && r.listings) || []).filter(function (l) {
+                        return l.listingCategory === reopenSide && String(l.wid) === String(subject.wid);
+                    })[0];
+                    if (live) {
+                        // Keep the verified current listing identity and rights/media for navigation.
+                        // Preserve every persisted fact used to value this CMA, even zero beds.
+                        if (typeof listings !== 'undefined' && Array.isArray(listings) && !listings.some(function (l) { return l.id === live.id; })) listings.push(live);
+                        subject = Object.assign({}, live, {
+                            address: subject.address, unit: subject.unit, neighborhood: subject.neighborhood, borough: subject.borough,
+                            beds: subject.beds, baths: subject.baths, intSqft: subject.intSqft, floor: subject.floor,
+                            ownership: subject.ownership, totalMonthly: subject.totalMonthly,
+                            _manualCmaSubject: false, _savedOnlyCmaSubject: false, _restoredCmaSubject: true,
+                        });
+                    }
                 }).catch(function () { /* the saved facts are shown */ }).then(showSaved);
             } else showSaved();
         }).catch(function (err) { toast('CMA #' + id + ' could not be opened: ' + (err && err.message), 'error'); });
@@ -33344,8 +33606,9 @@ function emailCurrentCalc() {
         return state;
     }
     function applyCriteria(state) {
-        if (!state) return;
-        toggleCompSaleRent(state.side === 'rent' ? 'rent' : 'sale');
+        if (!state || _saving) return;
+        if (!toggleCompSaleRent(state.side === 'rent' ? 'rent' : 'sale')) return;
+        dropSubject();
         Object.keys(state.values || {}).forEach(function (id) { var el = $(id); if (el) el.value = state.values[id]; });
         document.querySelectorAll('#comparablesSection input[type="checkbox"]').forEach(function (cb) {
             var key = cb.id || [cb.closest('.comparables-page') && cb.closest('.comparables-page').id, cb.getAttribute('data-field'), cb.getAttribute('data-value'), cb.getAttribute('data-sub-status')].join('|');
@@ -33369,6 +33632,7 @@ function emailCurrentCalc() {
         applyCriteria(all[pick]); toast('Comp criteria "' + pick + '" loaded.', 'success');
     };
     window.compClearCriteria = function () {
+        if (_saving) { toast('Wait for the current CMA save to finish.', 'info'); return; }
         document.querySelectorAll('#comparablesSection select').forEach(function (s) { s.selectedIndex = 0; });
         ['compSoldWithin', 'compPendingWithin', 'compActiveWithin'].forEach(function (id) { var s = $(id); if (s) { var def = s.querySelector('option[selected]'); if (def) s.value = def.value; } });
         document.querySelectorAll('#comparablesSection input[type="text"], #comparablesSection input[type="number"]').forEach(function (i) { i.value = ''; });
@@ -33378,8 +33642,8 @@ function emailCurrentCalc() {
         document.querySelectorAll('#comparablesSection [data-facet-group]').forEach(function (box) { if (typeof setFacetMatch === 'function') setFacetMatch(box, 'all'); });
         ['compSubjectNeighborhoodTags', 'compPropertyNeighborhoodTags', 'compGeneralNeighborhoodTags'].forEach(removeAllTags);
         document.querySelectorAll('#comparablesSection .neighborhood-tree input[type="checkbox"]').forEach(function (cb) { cb.checked = false; cb.indeterminate = false; });
-        _subject = null; _candidates = []; _buildings = []; _valuation = null; renderBuildings();
-        _rates = Object.assign({}, DEFAULT_RATES); _manual = {}; _opinion = { list_price: '', sale_price_90: '', comments: '' }; _lastComps = {}; _lastCmaId = null;
+        dropSubject(); _buildings = []; renderBuildings();
+        _rates = Object.assign({}, DEFAULT_RATES); if (_side === 'rent') _rates.monthly_per_100 = 0; _manual = {}; _opinion = { list_price: '', sale_price_90: '', comments: '' }; _lastComps = {}; _lastCmaId = null;
         var card = $('compSubjectCard'); if (card) { card.classList.add('hidden'); card.innerHTML = ''; }
         Object.keys(PAGES).forEach(function (p) { var out = $(PAGES[p]); if (out) { out.style.display = 'none'; out.innerHTML = ''; } _results[p] = []; _selected[p] = {}; });
         compOutdoorMode(); compRenderWindowNotes();
@@ -33388,6 +33652,7 @@ function emailCurrentCalc() {
 
     // ── Page open hook (called by openCompPage in search-engine.js) ───────────────────────────
     window.compOnOpenPage = function (method) {
+        if (method !== _lastPage && _results[method] && _results[method].length) { resetValuation(); _lastPage = method; renderStats(method); renderAdjustments(method); }
         compRenderWindowNotes();
         if (method === 'building') renderBuildings();
         if (method === 'property' && $('compPropertyAddress') && !_subject) $('compPropertyAddress').focus();
@@ -33399,26 +33664,31 @@ function emailCurrentCalc() {
     // subject over the typed text, so a changed or cleared address kept searching the old property
     // (acceptance walkthrough 2026-10-27, point 6: what is shown and what is searched move together).
     document.addEventListener('input', function (e) {
-        if (!e.target || e.target.id !== 'compPropertyAddress') return;
+        if (!e.target || (e.target.id !== 'compPropertyAddress' && e.target.id !== 'compPropertyUnit')) return;
         var typed = e.target.value.trim().toUpperCase();
-        var current = _subject && _subject.address ? String(_subject.address).toUpperCase() : '';
-        if (current && typed.indexOf(current) === 0) return;
-        if ($('compPropertyUnit')) $('compPropertyUnit').value = '';
-        _candidates = [];
-        if (_subject) dropSubject();
+        var current = _subject && (e.target.id === 'compPropertyAddress' ? _subject.address : _subject.unit);
+        if (current && typed === String(current).trim().toUpperCase()) return;
+        if (e.target.id === 'compPropertyAddress' && $('compPropertyUnit')) $('compPropertyUnit').value = '';
+        dropSubject(!_subject);
     });
-    function dropSubject() {
-        _subject = null; _valuation = null; _lastComps = {}; _lastCmaId = null;
+    document.addEventListener('input', function(e) {
+        if (!e.target || ['compSubjectBeds', 'compSubjectBaths', 'compSubjectSqft', 'compSubjectFloor', 'compSubjectMonthly'].indexOf(e.target.id) < 0) return;
+        resetValuation(); if (_lastPage) { renderStats(_lastPage); renderAdjustments(_lastPage); }
+    });
+    function dropSubject(preserveFacts) {
+        _lookupRun++; _subject = null; _candidates = []; resetResults(true);
         var card = $('compSubjectCard'); if (card) { card.classList.add('hidden'); card.innerHTML = ''; }
-        ['compSubjectBeds', 'compSubjectBaths', 'compSubjectSqft', 'compSubjectFloor', 'compSubjectMonthly', 'compSubjectOwnership'].forEach(function (id) { var el = $(id); if (el) el.value = ''; });
-        removeAllTags('compSubjectNeighborhoodTags');
+        if (!preserveFacts) {
+            ['compSubjectBeds', 'compSubjectBaths', 'compSubjectSqft', 'compSubjectFloor', 'compSubjectMonthly', 'compSubjectOwnership'].forEach(function (id) { var el = $(id); if (el) el.value = ''; });
+            removeAllTags('compSubjectNeighborhoodTags');
+        }
     }
     // A building picked from the address suggestions goes straight onto the Subject Buildings list
     // (the chips sit inside the same field; field-box.js, search-engine.js selectSearchAddress)
     document.addEventListener('mallan:address-picked', function (e) {
         if (e.target && e.target.id === 'compBuildingAddress') compAddBuilding();
     });
-    document.addEventListener('DOMContentLoaded', function () { compOutdoorMode(); compRenderWindowNotes(); renderBuildings(); });
+    document.addEventListener('DOMContentLoaded', function () { syncPriceOptions(false); compOutdoorMode(); compRenderWindowNotes(); renderBuildings(); });
 })();
 
 </script>
@@ -35111,6 +35381,32 @@ function emailCurrentCalc() {
                     toggleSearchType(savedType);
                 }
             } catch(e) {}
+
+            // The brokerage dashboard opens the existing standalone search modes
+            // using ?tab=. Honor the explicit launch over this tab's saved mode.
+            var launch = new URLSearchParams(window.location.search);
+            var requestedTab = launch.get('tab') || '';
+            var form = /^(sale|rental|building)-(basic|advanced)$/.exec(requestedTab);
+            var methods = { 'comps-address': 'property', 'comps-building': 'building', 'comps-general': 'general' };
+            if (form) {
+                toggleSearchType('general'); toggleSearchMode(form[2]); toggleSearchTab(form[1] === 'rental' ? 'rent' : form[1]);
+            } else if (methods[requestedTab]) {
+                var launchSide = launch.get('cmaSide') === 'rent' ? 'rent' : 'sale';
+                toggleSearchType('comparables'); toggleCompSaleRent(launchSide); openCompPage(methods[requestedTab]);
+                var clientId = launch.get('clientContext');
+                if (clientId && methods[requestedTab] === 'property' && typeof MallanAPI !== 'undefined') {
+                    // Read the authorized client's existing property, not a fabricated subject
+                    // or an address in the URL. The agent chooses/looks up the actual listing.
+                    MallanAPI.clients.get(clientId).then(function(client) {
+                        if (compSide() !== launchSide) return;
+                        var address = document.getElementById('compPropertyAddress'), unit = document.getElementById('compPropertyUnit');
+                        if (address && !address.value && client && client.property_address) {
+                            address.value = String(client.property_address);
+                            if (unit && !unit.value && client.unit_number) unit.value = String(client.unit_number);
+                        }
+                    }).catch(function() { /* The standalone subject remains available for manual entry. */ });
+                }
+            }
 
         } else if (route === 'detail' && routeParam) {
             // ── STANDALONE DETAIL PAGE ──
@@ -37485,11 +37781,11 @@ function REBNYComplianceDoctor(options) {
 
     // ─── Test 3: Status Accuracy ───────────────────────────────────────────
     (function test3_Status() {
-        // RESO StandardStatus values — both underscore and camelCase forms accepted
-        var validStatuses = [
-            'ACTIVE', 'PENDING', 'CLOSED', 'COMING_SOON', 'COMINGSOON',
-            'WITHDRAWN', 'EXPIRED', 'CANCELED', 'HOLD', 'INCOMPLETE'
-        ];
+        // Verify the current provider enum used by the actual form. Normalized CRM display
+        // statuses are allowed on rendered data attributes, not substituted into provider criteria.
+        var providerStatuses = (window.COTALITY_SEARCH_CONTRACT && window.COTALITY_SEARCH_CONTRACT.enums.StandardStatus) || [];
+        function statusKey(v) { return String(v || '').trim().replace(/[\s_]+/g, '').toUpperCase().replace(/^CANCELLED$/, 'CANCELED'); }
+        var validStatuses = providerStatuses.map(statusKey);
         var statusElements = document.querySelectorAll('[data-reso-field="StandardStatus"]');
         var invalidCount = 0;
         var totalChecked = 0;
@@ -37499,7 +37795,7 @@ function REBNYComplianceDoctor(options) {
             var val = el.getAttribute('data-reso-value');
             if (!val) return; // Skip elements without data-reso-value (column headers, labels)
             totalChecked++;
-            val = val.trim().toUpperCase();
+            val = statusKey(val);
             if (validStatuses.indexOf(val) === -1) { invalidCount++; invalidValues.push(val); }
         });
         var statusCheckboxes = document.querySelectorAll('input[data-field="StandardStatus"]');
@@ -37507,10 +37803,10 @@ function REBNYComplianceDoctor(options) {
             var rawVal = (cb.getAttribute('data-value') || '');
             var vals = rawVal.split(',');
             vals.forEach(function(v) {
-                v = v.trim().toUpperCase();
+                v = v.trim();
                 if (!v) return;
                 totalChecked++;
-                if (validStatuses.indexOf(v) === -1) { invalidCount++; invalidValues.push(v); }
+                if (providerStatuses.indexOf(v) === -1) { invalidCount++; invalidValues.push(v); }
             });
         });
 
@@ -39522,6 +39818,9 @@ document.addEventListener('DOMContentLoaded', function() {
     if (profile) { for (var k in profile) if (Object.prototype.hasOwnProperty.call(profile, k)) fields[k] = profile[k]; }
     return {
       listingId: listingId,
+      campaignStyle: profile ? 'investor' : 'sale',
+      listingSide: null,
+      previewSeq: 0,
       step: 1,
       fields: fields,
       previewHtml: '',
@@ -39586,7 +39885,7 @@ document.addEventListener('DOMContentLoaded', function() {
         '<div class="flex items-center justify-between px-5 py-3 border-b bg-gray-50">' +
           '<div class="flex items-center gap-2">' +
             '<i class="fas fa-paper-plane text-amber-600"></i>' +
-            '<h2 class="font-bold text-sm">Eblast Investors — <span class="text-gray-500">' + esc(state.listingId) + '</span></h2>' +
+            '<h2 class="font-bold text-sm"><span id="lcCampaignTitle">Listing Eblast</span> — <span class="text-gray-500">' + esc(state.listingId) + '</span></h2>' +
           '</div>' +
           '<button onclick="closeListingCampaign()" class="text-gray-400 hover:text-gray-700"><i class="fas fa-times"></i></button>' +
         '</div>' +
@@ -39618,6 +39917,8 @@ document.addEventListener('DOMContentLoaded', function() {
     var steps = document.getElementById('lcSteps');
     var body = document.getElementById('lcBody');
     if (!steps || !body) return;
+    var title = document.getElementById('lcCampaignTitle');
+    if (title) title.textContent = state.listingSide === 'rent' ? 'Rental Eblast' : state.campaignStyle === 'investor' ? 'Investor Eblast' : 'Sale Eblast';
     steps.innerHTML = stepBar();
     if (state.step === 1) body.innerHTML = renderCompose();
     else if (state.step === 2) body.innerHTML = renderRecipients();
@@ -39635,20 +39936,18 @@ document.addEventListener('DOMContentLoaded', function() {
 
   function renderCompose() {
     var s = state.listingSummary;
+    var rental = state.listingSide === 'rent', investor = !rental && state.campaignStyle === 'investor';
     return errorBanner() +
       '<div class="grid grid-cols-2 gap-4">' +
         '<div class="space-y-2">' +
-          field('Subject', 'subject', 'Investment Opportunity — …') +
-          field('Headline', 'headline', 'Tenant-Occupied Manhattan Investment Opportunity') +
-          field('Intro', 'intro', 'A rare chance to acquire an income-producing residence…', 'textarea') +
-          field('Key benefit bullets (one per line)', 'bullets', 'Existing rental income from closing\n1031-eligible replacement property', 'textarea') +
-          field('Purchase structure (building-specific)', 'purchaseStructure', 'Ownership structure, board process, Right of First Refusal / waiver terms — specific to this building', 'textarea') +
-          field('Location blurb', 'location', 'Turtle Bay / Midtown East…', 'textarea') +
-          '<div class="grid grid-cols-3 gap-2">' +
-            '<div>' + field('Maintenance', 'maintenance', '$1,748.65/mo') + '</div>' +
-            '<div>' + field('Current rent', 'currentRent', '$4,305/mo') + '</div>' +
-            '<div>' + field('Lease expires', 'leaseExpiration', 'Aug 14, 2027') + '</div>' +
-          '</div>' +
+          (state.listingSide === 'sale' ? '<label class="block text-[11px] font-semibold text-gray-600">Campaign type<select class="w-full border rounded px-2 py-1 text-xs" onchange="window._lcSetStyle(this.value)"><option value="sale"' + (!investor ? ' selected' : '') + '>Property for sale</option><option value="investor"' + (investor ? ' selected' : '') + '>Investor / 1031</option></select></label>' : '') +
+          field('Subject', 'subject', rental ? 'Rental Listing — …' : investor ? 'Investment Opportunity — …' : 'Property for Sale — …') +
+          field('Headline', 'headline', rental ? 'Available rental' : investor ? 'Investment opportunity' : 'Property details') +
+          field('Intro', 'intro', rental ? 'Describe the rental and availability…' : 'Describe the property…', 'textarea') +
+          field('Key benefit bullets (one per line)', 'bullets', 'Verified property features and benefits', 'textarea') +
+          (!rental ? field('Purchase structure (building-specific)', 'purchaseStructure', 'Ownership structure, board process, or building-specific terms', 'textarea') : '') +
+          field('Location blurb', 'location', 'Neighborhood and building features…', 'textarea') +
+          (!rental ? '<div class="grid grid-cols-3 gap-2">' + '<div>' + field('Maintenance', 'maintenance', '$/mo') + '</div>' + (investor ? '<div>' + field('Current rent', 'currentRent', '$/mo') + '</div><div>' + field('Lease expires', 'leaseExpiration', 'Date') + '</div>' : '') + '</div>' : '') +
           '<p class="text-[10px] text-gray-400 mt-1">Sender is your signed-in agent identity (from your account) — not editable here.</p>' +
           '<button onclick="window._lcUpdatePreview()" class="mt-1 px-3 py-1.5 bg-gray-800 text-white rounded text-xs"><i class="fas fa-sync mr-1"></i>Update preview</button>' +
         '</div>' +
@@ -39677,34 +39976,53 @@ document.addEventListener('DOMContentLoaded', function() {
     return {
       listing_id: state.listingId,
       mode: mode,
+      campaign_style: state.campaignStyle,
       subject: f.subject || undefined,
       headline: f.headline || undefined,
       intro: f.intro || undefined,
       benefitBullets: bullets.length ? bullets : undefined,
-      purchaseStructure: f.purchaseStructure || undefined,
+      purchaseStructure: state.listingSide !== 'rent' ? f.purchaseStructure || undefined : undefined,
       locationBlurb: f.location || undefined,
-      maintenance: f.maintenance || undefined,
-      currentRent: f.currentRent || undefined,
-      leaseExpiration: f.leaseExpiration || undefined,
+      maintenance: state.listingSide !== 'rent' ? f.maintenance || undefined : undefined,
+      currentRent: state.listingSide !== 'rent' && state.campaignStyle === 'investor' ? f.currentRent || undefined : undefined,
+      leaseExpiration: state.listingSide !== 'rent' && state.campaignStyle === 'investor' ? f.leaseExpiration || undefined : undefined,
       // Sender identity is intentionally NOT sent — the server derives it from the
       // authenticated agent and ignores any body identity fields.
     };
   }
 
-  function loadPreview() {
+  function loadPreview(nextStep) {
+    if (!state) return;
     if (state.step === 1) collectFields();
-    state.error = '';
-    postJson('/api/crm/listing-campaigns', bodyFromFields('preview')).then(function (data) {
-      state.previewHtml = data.html || '';
-      state.listingSummary = data.listing || null;
+    var campaign = state, run = ++campaign.previewSeq;
+    campaign.error = ''; campaign.previewHtml = '';
+    var request = bodyFromFields('preview'), sentFields = JSON.stringify(request);
+    postJson('/api/crm/listing-campaigns', request).then(function (data) {
+      if (state !== campaign || run !== campaign.previewSeq) return;
+      if (campaign.step === 1) collectFields();
+      if (JSON.stringify(bodyFromFields('preview')) !== sentFields) {
+        campaign.error = 'The compose fields changed while the preview was loading. Update the preview to reflect your latest edits.';
+        render(); return;
+      }
+      // Authoritative side from the stored listing, not a guessed ID prefix or UI state.
+      campaign.listingSummary = data.listing || null;
+      if (campaign.listingSummary) {
+        campaign.listingSide = campaign.listingSummary.listing_type;
+        campaign.campaignStyle = campaign.listingSummary.campaign_style || campaign.campaignStyle;
+      }
+      campaign.previewHtml = data.html || '';
+      if (nextStep === 2 && campaign.previewHtml) campaign.step = 2;
       render();
     }).catch(function (e) {
-      state.error = e.message; state.previewHtml = ''; render();
+      if (state !== campaign || run !== campaign.previewSeq) return;
+      campaign.error = e.message; campaign.previewHtml = ''; render();
     });
   }
-  window._lcUpdatePreview = loadPreview;
+  window._lcUpdatePreview = function () { loadPreview(); };
+  window._lcSetStyle = function (value) { if (!state || state.listingSide !== 'sale') return; collectFields(); state.campaignStyle = value === 'investor' ? 'investor' : 'sale'; loadPreview(); };
 
-  window._lcGoRecipients = function () { collectFields(); state.step = 2; state.error = ''; render(); };
+  // Re-preview the current edited values before advancing; the preview must match the send body.
+  window._lcGoRecipients = function () { loadPreview(2); };
 
   // ─── Step 2: recipients upload + review ───────────────────────────────────
   function renderRecipients() {

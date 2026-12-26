@@ -9,7 +9,7 @@
  *      are found (happy path regression guard)
  *   3. /api/crm/market-report POST returns the report with
  *      ai_draft_disclaimer + ai_meta + writes an AuditEvent with
- *      action=ai_narrative_generated
+ *      action=market_report_generated
  *   4. /api/crm/1099 GET returns warning when agent has deals but zero
  *      paid agent_split CommissionPayment rows
  *   5. /api/crm/1099 GET returns NO warning when agent has zero deals
@@ -114,13 +114,14 @@ const generateMarketReportMock = jest.fn<Promise<unknown>, unknown[]>(async () =
   narrative: 'Mock narrative',
   total_listings: 100,
   disclaimer: 'REBNY disclaimer',
-  ai_draft_disclaimer: 'AI-generated draft — broker review recommended before distribution.',
+  ai_draft_disclaimer: 'Current Cotality market snapshot — review the figures before distribution.',
+  generation_method: 'deterministic',
   ai_meta: {
     prompt_hash: 'a'.repeat(64),
     response_hash: 'b'.repeat(64),
-    prompt_chars: 1500,
+    prompt_chars: 0,
     response_chars: 800,
-    model: 'claude-sonnet-4-20250514',
+    model: 'deterministic-report-v1',
     ai_failed: false,
     data_failed: false,
     fallback_used: false,
@@ -129,6 +130,7 @@ const generateMarketReportMock = jest.fn<Promise<unknown>, unknown[]>(async () =
 jest.mock('@/lib/market-report/generator', () => ({
   __esModule: true,
   generateMarketReport: generateMarketReportMock,
+  MARKET_REPORT_PROPERTY_TYPES: ['Condo', 'Co-op', 'Condop', 'Townhouse', 'Rental Building'],
 }));
 
 beforeEach(() => {
@@ -239,6 +241,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
     expect(res.status).toBe(201);
     expect(cmaReportCreateMock).toHaveBeenCalledTimes(1);
     expect(estimateValueMock).toHaveBeenCalledTimes(1);
+    expect(estimateValueMock).toHaveBeenCalledWith(expect.any(Array), 'sale');
     expect(cmaReportCreateMock).toHaveBeenCalledWith({
       data: expect.objectContaining({
         subject_details: expect.objectContaining({
@@ -256,7 +259,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
 // 2. Market-report AI narrative audit + disclaimer (Tier A Fix #1)
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('POST /api/crm/market-report — AI narrative audit', () => {
+describe('POST /api/crm/market-report — deterministic report audit', () => {
   it('returns the report with ai_draft_disclaimer + ai_meta and writes an AuditEvent', async () => {
     const { POST } = await import('@/app/api/crm/market-report/route');
     const res = await POST(
@@ -271,7 +274,7 @@ describe('POST /api/crm/market-report — AI narrative audit', () => {
 
     // Disclaimer surfaced
     expect(body.report.ai_draft_disclaimer).toBe(
-      'AI-generated draft — broker review recommended before distribution.',
+      'Current Cotality market snapshot — review the figures before distribution.',
     );
 
     // AI meta surfaced (hashes + counts + model)
@@ -281,7 +284,7 @@ describe('POST /api/crm/market-report — AI narrative audit', () => {
         response_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
         prompt_chars: expect.any(Number),
         response_chars: expect.any(Number),
-        model: 'claude-sonnet-4-20250514',
+        model: 'deterministic-report-v1',
         ai_failed: false,
         data_failed: false,
         fallback_used: false,
@@ -296,7 +299,7 @@ describe('POST /api/crm/market-report — AI narrative audit', () => {
     const firstArg = lastArgs[0] as {
       data?: { action?: string; entity_type?: string; changes?: Record<string, unknown> };
     } | undefined;
-    expect(firstArg?.data?.action).toBe('ai_narrative_generated');
+    expect(firstArg?.data?.action).toBe('market_report_generated');
     expect(firstArg?.data?.entity_type).toBe('market_report');
     expect(firstArg?.data?.changes).toEqual(
       expect.objectContaining({
@@ -305,7 +308,7 @@ describe('POST /api/crm/market-report — AI narrative audit', () => {
         ai_meta: expect.objectContaining({
           prompt_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
           response_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
-          model: 'claude-sonnet-4-20250514',
+          model: 'deterministic-report-v1',
         }),
       }),
     );
@@ -437,5 +440,26 @@ describe('GET /api/crm/1099 — enum-mismatch warning', () => {
     expect(ag.totalCompensation).toBe(20900);
     expect(ag.paymentCount).toBe(2);
     expect(ag.warning).toBeUndefined();
+  });
+});
+
+describe('POST /api/crm/cma — rental report persistence', () => {
+  it('keeps rental values and agent opinion but saves no fictitious estimate without closed price evidence', async () => {
+    findCompsMock.mockResolvedValue({ comps: [{ listing_id: 'TEST-ASK-1', status: 'ACTIVE', list_price: 5000, close_price: null }], subject_bathrooms: subjectEvidence });
+    estimateValueMock.mockReturnValueOnce({ estimated: 0, low: 0, high: 0 });
+    const { POST } = await import('@/app/api/crm/cma/route');
+    const res = await POST(makeRequest({
+      url: 'http://test/api/crm/cma',
+      body: { property_address: '10 Test Avenue', listing_type: 'rental', subject_rent: 4500, monthly_cost: 4500,
+        rates: { monthly_per_100: 24000 }, opinion: { list_price: 4600 } },
+    }));
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ valuation: null });
+    expect(estimateValueMock).toHaveBeenCalledWith(expect.any(Array), 'rental');
+    expect(cmaReportCreateMock).toHaveBeenCalledWith({ data: expect.objectContaining({
+      estimated_value: null, price_range_low: null, price_range_high: null,
+      subject_details: expect.objectContaining({ listing_type: 'rental', subject_rent: 4500, monthly_cost: undefined,
+        rates: expect.objectContaining({ monthly_per_100: 0 }), opinion: expect.objectContaining({ list_price: 4600 }) }),
+    }) });
   });
 });

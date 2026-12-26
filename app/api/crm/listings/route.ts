@@ -85,6 +85,26 @@ export async function GET(req: NextRequest) {
     where.owner_client_id = ownerId;
   }
 
+  // A local sale already linked to an exact RLS ListingId is the canonical row.
+  // Keep unmatched RLS history and every unlinked return copy visible. Suppress
+  // only the explicitly linked duplicate on this authorized My Listings view,
+  // before pagination/count; never match by address, delete, or rewrite records.
+  const linkedByListingId = new Map<string, string>();
+  if (type !== "rent") {
+    const linkedLocal = await prisma.listing.findMany({
+      where: { AND: [where, crmCreated] },
+      select: { listing_id: true, raw_data: true },
+    });
+    const linkedIds = [...new Set(linkedLocal.flatMap(l => {
+      const raw = l.raw_data;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+      const link = rlsLinkOf(raw as Record<string, unknown>);
+      if (link.rls && typeof l.listing_id === "string") linkedByListingId.set(l.listing_id, link.rls);
+      return link.rls ? [link.rls] : [];
+    }))];
+    if (linkedIds.length) where.NOT = { listing_id: { in: linkedIds } };
+  }
+
   const [listings, total] = await Promise.all([
     prisma.listing.findMany({
       where,
@@ -202,6 +222,7 @@ export async function GET(req: NextRequest) {
       id: l.id.toString(),
       agent_id: l.agent_id?.toString() ?? null,
       assigned_agent_id: l.agent_id?.toString() ?? null,
+      linked_rls_id: linkedByListingId.get(l.listing_id) ?? null,
       owner_client_id: l.owner_client_id?.toString() ?? null,
       list_price: l.list_price.toString(),
       living_area: l.living_area?.toString() ?? null,

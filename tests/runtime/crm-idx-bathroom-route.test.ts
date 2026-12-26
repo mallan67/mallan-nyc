@@ -114,12 +114,15 @@ describe("CRM fractional bathroom range and ordering through the actual route", 
 });
 
 describe("CRM sale/rental query and saved CMA isolation", () => {
-  const sale = { ListingKey: "sale-comp", ListingId: "S", StandardStatus: "Closed", PropertyType: "Residential", ListPrice: 800000, ClosePrice: 790000, BuildingKeyNumeric: 7 };
+  // A calculated sale comparable requires an achieved price AND verified close date.
+  // Manual selection still preserves undated evidence and the agent's own opinion (below).
+  const closeDate = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+  const sale = { ListingKey: "sale-comp", ListingId: "S", StandardStatus: "Closed", PropertyType: "Residential", ListPrice: 800000, ClosePrice: 790000, CloseDate: closeDate, BuildingKeyNumeric: 7 };
   const rent = { ListingKey: "rent-comp", ListingId: "R", StandardStatus: "Closed", PropertyType: "ResidentialLease", ListPrice: 4100, ClosePrice: 4000, BuildingKeyNumeric: 8 };
 
-  const cma = (listing_type: string, keys?: string[]) => saveCma(new NextRequest("http://localhost/api/crm/cma", {
+  const cma = (listing_type: string, keys?: string[], opinion?: { list_price: number; sale_price_90: number; comments: string }) => saveCma(new NextRequest("http://localhost/api/crm/cma", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ property_address: "Test subject", listing_type, comp_listing_keys: keys }),
+    body: JSON.stringify({ property_address: "Test subject", listing_type, comp_listing_keys: keys, opinion }),
   }));
 
   it("rejects a provider response from the other side before a search result can be cached or written", async () => {
@@ -144,6 +147,7 @@ describe("CRM sale/rental query and saved CMA isolation", () => {
       const body = await response.json();
       expect(body.valuation.estimated).toBe(price);
       expect(body.comps[0].listing_key).toBe(record.ListingKey);
+      if (side === "sale") expect(body.comps[0].close_date).toBe(closeDate);
       const filter = (fetchFromTrestle as jest.Mock).mock.calls.at(-1)![0].filter;
       expect(filter).toContain(`PropertyType eq '${record.PropertyType}'`);
       expect(filter).not.toContain(canonical === "sale" ? "ResidentialLease" : "PropertyType eq 'Residential'");
@@ -152,6 +156,27 @@ describe("CRM sale/rental query and saved CMA isolation", () => {
         data: expect.objectContaining({ subject_details: expect.objectContaining({ listing_type: canonical }) }),
       }));
     }
+  });
+
+  it("retains an undated sale comparable and the agent's reviewed opinion without inventing a calculated value", async () => {
+    const opinion = { list_price: 810000, sale_price_90: 800000, comments: "Agent's reviewed opinion; Cotality close date is unreported." };
+    (fetchFromTrestle as jest.Mock).mockResolvedValue({ records: [{ ...sale, CloseDate: null }], odataCount: 1 });
+    const response = await cma("sale", [sale.ListingKey], opinion);
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    expect(body.valuation).toBeNull();
+    expect(body.comps).toHaveLength(1);
+    expect(body.comps[0]).toMatchObject({
+      listing_key: sale.ListingKey, status: "CLOSED", close_price: sale.ClosePrice, close_date: null,
+      data_note: expect.stringContaining("Close date not reported by Cotality"),
+    });
+    expect(prisma.cmaReport.create).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        estimated_value: null, price_range_low: null, price_range_high: null,
+        subject_details: expect.objectContaining({ listing_type: "sale", opinion }),
+        comps: expect.arrayContaining([expect.objectContaining({ listing_key: sale.ListingKey, close_price: sale.ClosePrice })]),
+      }),
+    }));
   });
 
   it("refuses a mixed-side selection visibly rather than saving a different set of comparable keys", async () => {

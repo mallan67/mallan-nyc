@@ -146,10 +146,17 @@ describe("GET — the owner link is read back, and the list is filtered by it", 
 
   it("GET /api/crm/listings?owner_client_id=56 selects, filters by and serialises the typed column", async () => {
     const row = { ...crmListing({ owner_client_id: BigInt(56) }), listing_media: [], _count: { listing_media: 0 } };
-    m().listing.findMany = jest.fn(async () => [row]);
+    m().listing.findMany = jest.fn()
+      .mockResolvedValueOnce([{ listing_id: row.listing_id, raw_data: row.raw_data }])
+      .mockResolvedValueOnce([row]);
     const res = await LIST(new NextRequest("http://localhost/api/crm/listings?owner_client_id=56&limit=50"));
     expect(res.status).toBe(200);
-    const args = m().listing.findMany.mock.calls[0][0] as { where: Record<string, unknown>; select: Record<string, unknown> };
+    expect(m().listing.findMany).toHaveBeenCalledTimes(2);
+    const identity = m().listing.findMany.mock.calls[0][0];
+    expect(identity.select).toEqual({ listing_id: true, raw_data: true });
+    expect(identity.where.AND[0].owner_client_id).toBe(BigInt(56));
+    expect(identity.where.AND[1]).toMatchObject({ mls_id: null, listing_id: { startsWith: 'SL-' } });
+    const args = m().listing.findMany.mock.calls[1][0] as { where: Record<string, unknown>; select: Record<string, unknown> };
     expect(args.where.owner_client_id).toBe(BigInt(56));
     expect(args.select.owner_client_id).toBe(true);
     const json = await readJson<{ listings: Array<{ listing_id: string; owner_client_id: unknown }> }>(res);

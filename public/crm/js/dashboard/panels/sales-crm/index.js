@@ -1350,17 +1350,16 @@ var SalesCRM = (function () {
   function _generateCMA() {
     var cl = _s.ws.client;
     if (!cl) return;
-    CRM.toast('Generating CMA for ' + (cl.property_address || cl.name) + '...', 'info');
-    MallanAPI._fetch('/api/crm/cma', { method: 'POST', body: JSON.stringify({ property_address: cl.property_address }) })
-      .then(function (data) { CRM.toast('CMA generated!', 'success'); })
-      .catch(function () { CRM.toast('CMA generation failed — check property address', 'error'); });
+    // Use the brokerage's actual comparable search and chosen evidence, not a citywide
+    // automatic valuation based only on a street address.
+    Panels._launchSearch('?tab=comps-address&cmaSide=sale&clientContext=' + encodeURIComponent(cl.id));
   }
 
   function _generateMarketReport() {
     CRM.toast('Generating market report...', 'info');
     var cl = _s.ws.client;
-    MallanAPI._fetch('/api/crm/market-report', { method: 'POST', body: JSON.stringify({ borough: cl.borough, neighborhoods: cl.neighborhood ? [cl.neighborhood] : [] }) })
-      .then(function () { CRM.toast('Market report generated!', 'success'); })
+    MallanAPI._fetch('/api/crm/market-report', { method: 'POST', body: JSON.stringify({ report_type: 'sale', borough: cl.borough, neighborhoods: cl.neighborhood ? [cl.neighborhood] : [] }) })
+      .then(function (res) { CRM.showMarketReport(res.report); })
       .catch(function () { CRM.toast('Report generation failed', 'error'); });
   }
 

@@ -196,6 +196,9 @@ export async function POST(req: NextRequest) {
   } as unknown as DbListing;
 
   const dto = dbListingToPublicDTO(dbListing);
+  // The stored listing side decides price units. Never let a compose request turn a rental into a sale.
+  const rental = row.listing_type === "rent" || dto.listingType === "rent";
+  const variant: NonNullable<InvestorListingEmailData["variant"]> = rental ? "rental" : body.campaign_style === "sale" ? "sale" : "investor";
   const attribution = listingAttribution({ listing_id: row.listing_id, rls_eligible: row.rls_eligible }, dto.listOfficeName);
 
   // ── Distribution gate ───────────────────────────────────────────────────────
@@ -229,7 +232,7 @@ export async function POST(req: NextRequest) {
   const subject =
     typeof body.subject === "string" && body.subject.trim()
       ? body.subject.trim()
-      : `Investment Opportunity — ${dtoAddressLine(dto)}`;
+      : `${rental ? "Rental Listing" : variant === "sale" ? "Property for Sale" : "Investment Opportunity"} — ${dtoAddressLine(dto)}`;
   const fhRecord: Record<string, string | null | undefined> = { subject };
   for (const f of ["headline", "intro", "locationBlurb", "purchaseStructure"] as const) {
     if (typeof body[f] === "string") fhRecord[f] = body[f] as string;
@@ -254,12 +257,12 @@ export async function POST(req: NextRequest) {
   // Square footage: prefer the listing's value; allow a compose-form override so
   // it always shows even when the listing record is missing it.
   const sqft = parseMoney(body.sqft) ?? dto.livingArea ?? null;
-  const metrics = computeInvestmentMetrics({
+  const metrics = variant === "investor" ? computeInvestmentMetrics({
     price: dto.listPrice || 0,
     monthlyRent: parseMoney(body.currentRent),
     monthlyMaintenance: parseMoney(body.maintenance),
     sqft,
-  });
+  }) : null;
   const photoUrls = dto.media.filter((m) => m.mediaType === "Photo").map((m) => m.url);
   const floorPlanUrl = dto.media.find((m) => m.mediaType === "FloorPlan")?.url ?? null;
 
@@ -275,19 +278,20 @@ export async function POST(req: NextRequest) {
   const agentPhone = agent?.phone || null;
 
   const emailData: InvestorListingEmailData = {
+    variant,
     address: dtoAddressLine(dto),
     neighborhood: dto.address.neighborhood ?? null,
     // The listing's own attribution (UCBA Art. III §2(C)): the actual listing broker for a third-party listing, Mallan only for a listing Mallan authored. The agent below is the sender, not the listing broker.
     attributionText: attribution.attributionText,
     disclaimerRequired: attribution.disclaimerRequired,
-    price: dto.listPrice ? `$${dto.listPrice.toLocaleString()}` : "Price upon request",
+    price: dto.listPrice ? `${dto.listPrice.toLocaleString()}${rental ? "/mo" : ""}` : rental ? "Rent upon request" : "Price upon request",
     beds: dto.bedroomsTotal ?? null,
     baths: dto.bathroomsFull ?? null,
     sqft,
     propertyType: dto.propertyType ?? null,
-    maintenance: strOrNull(body.maintenance),
-    currentRent: strOrNull(body.currentRent),
-    leaseExpiration: strOrNull(body.leaseExpiration),
+    maintenance: rental ? null : strOrNull(body.maintenance),
+    currentRent: variant === "investor" ? strOrNull(body.currentRent) : null,
+    leaseExpiration: variant === "investor" ? strOrNull(body.leaseExpiration) : null,
     // The template inserts the CTA URL RAW into an href, so escape it at the
     // boundary — photo/floor-plan/other fields are escaped inside the template.
     detailUrl: escapeHtml(dto.url.startsWith("http") ? dto.url : `${BASE_URL}${dto.url}`),
@@ -298,7 +302,7 @@ export async function POST(req: NextRequest) {
     intro: strOrUndef(body.intro),
     // Building-specific — only rendered when the compose step supplies it, so it
     // never carries over to another listing automatically.
-    purchaseStructure: strOrNull(body.purchaseStructure),
+    purchaseStructure: rental ? null : strOrNull(body.purchaseStructure),
     benefitBullets: Array.isArray(body.benefitBullets)
       ? (body.benefitBullets as unknown[]).map(String)
       : undefined,
@@ -335,7 +339,7 @@ export async function POST(req: NextRequest) {
       listing_id,
       subject,
       html,
-      listing: { address: emailData.address, price: emailData.price, url: emailData.detailUrl, photoCount: photoUrls.length },
+      listing: { address: emailData.address, price: emailData.price, url: emailData.detailUrl, photoCount: photoUrls.length, listing_type: rental ? "rent" : "sale", campaign_style: variant },
       counts,
     });
   }
