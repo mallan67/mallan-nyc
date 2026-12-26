@@ -53,7 +53,11 @@ export async function requireRole(
   if (result instanceof NextResponse) return result;
 
   const normalizedRole = result.role.toUpperCase();
-  if (!allowedRoles.map(r => r.toUpperCase()).includes(normalizedRole)) {
+  // A CRM role string alone is not a professional identity. Even an erroneous
+  // client record/session with one of these strings can never enter the brokerage.
+  const professional = normalizedRole === "AGENT" || normalizedRole === "BROKER";
+  if ((professional && result.userType !== "agent") ||
+      !allowedRoles.map(r => r.toUpperCase()).includes(normalizedRole)) {
     return NextResponse.json(
       { error: "Insufficient permissions" },
       { status: 403 }

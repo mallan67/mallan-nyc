@@ -13,6 +13,7 @@
  */
 
 import { buildPrismaMock, makeRequest, readJson } from './helpers';
+import { NextRequest, NextResponse } from 'next/server';
 
 const { prisma: prismaMock } = buildPrismaMock();
 jest.mock('@/lib/prisma', () => ({
@@ -32,9 +33,15 @@ jest.mock('@/lib/auth', () => ({
   SESSION_COOKIE: 'session_token',
 }));
 
+jest.mock('@/lib/auth/session', () => ({
+  __esModule: true,
+  validateSession: jest.fn(),
+}));
+
 jest.mock('@/lib/auth/mfa', () => ({
   __esModule: true,
   MFA_SESSION_TTL_MS: 5 * 60 * 1000,
+  MFA_MAX_ATTEMPTS: 5,
   generateOtpCode: jest.fn(() => '123456'),
   sendOtpEmail: jest.fn(async () => true),
   sendOtpSms: jest.fn(async () => true),
@@ -45,8 +52,14 @@ jest.mock('@/lib/auth/cookie-config', () => ({
   getSessionCookieConfig: () => ({ httpOnly: true, secure: true, sameSite: 'lax' as const, path: '/' }),
 }));
 
+import { sendOtpEmail, sendOtpSms } from '@/lib/auth/mfa';
+import { validateSession } from '@/lib/auth/session';
+import { requireAgentOrBroker, requireBroker } from '@/lib/auth/middleware';
+
 beforeEach(() => {
   jest.clearAllMocks();
+  (sendOtpEmail as jest.Mock).mockResolvedValue(true);
+  (sendOtpSms as jest.Mock).mockResolvedValue(true);
 });
 
 const ACTIVE_BROKER = {
@@ -82,6 +95,47 @@ describe('auth login full flow', () => {
     expect(createSessionMock).not.toHaveBeenCalled();
   });
 
+  it('an active salesperson signs in with their own agent session and no broker-only challenge', async () => {
+    (prismaMock as { agent: { findUnique: jest.Mock; update: jest.Mock } }).agent.findUnique = jest.fn(async () => ({ ...ACTIVE_BROKER, id: 2n, email: 'agent@mallan.nyc', role: 'AGENT' }));
+    (prismaMock as { agent: { update: jest.Mock } }).agent.update = jest.fn(async () => ({}));
+    const res = await callLogin({ email: 'agent@mallan.nyc', password: 'right', portalType: 'agent' });
+    expect(res.status).toBe(200);
+    const body = await readJson<{ user: { userType: string; role: string }; success: boolean }>(res);
+    expect(body.success).toBe(true);
+    expect(body.user).toMatchObject({ userType: 'agent', role: 'AGENT' });
+    expect((createSessionMock.mock.calls[0] as unknown[]).slice(0, 3)).toEqual(['agent', 2n, 'AGENT']);
+    expect(res.headers.get('set-cookie')).toMatch(/session_token=session-token-abc/);
+    expect(sendOtpEmail).not.toHaveBeenCalled();
+  });
+
+  it('does not promise an MFA challenge if both delivery channels fail', async () => {
+    (prismaMock as { agent: { findUnique: jest.Mock } }).agent.findUnique = jest.fn(async () => ACTIVE_BROKER);
+    const mfa = (prismaMock as { mfaSession: { create: jest.Mock; delete: jest.Mock } }).mfaSession;
+    mfa.create = jest.fn(async (args: object) => args);
+    mfa.delete = jest.fn(async () => ({}));
+    (sendOtpEmail as jest.Mock).mockResolvedValueOnce(false);
+    (sendOtpSms as jest.Mock).mockResolvedValueOnce(false);
+    const res = await callLogin({ email: 'broker@mallan.nyc', password: 'right', portalType: 'broker' });
+    expect(res.status).toBe(503);
+    const body = await readJson<{ error: string; mfa_required?: boolean }>(res);
+    expect(body.error).toMatch(/unable to deliver/i);
+    expect(body.mfa_required).toBeUndefined();
+    expect(mfa.delete).toHaveBeenCalledWith({ where: { token: expect.any(String) } });
+    expect(createSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('retains a valid challenge when SMS accepts delivery after e-mail fails', async () => {
+    (prismaMock as { agent: { findUnique: jest.Mock } }).agent.findUnique = jest.fn(async () => ACTIVE_BROKER);
+    (prismaMock as { mfaSession: { create: jest.Mock } }).mfaSession.create = jest.fn(async (args: object) => args);
+    (sendOtpEmail as jest.Mock).mockRejectedValueOnce(new Error('mail delivery failed'));
+    (sendOtpSms as jest.Mock).mockResolvedValueOnce(true);
+    const res = await callLogin({ email: 'broker@mallan.nyc', password: 'right', portalType: 'broker' });
+    expect(res.status).toBe(200);
+    const body = await readJson<{ mfa_required: boolean }>(res);
+    expect(body.mfa_required).toBe(true);
+    expect(createSessionMock).not.toHaveBeenCalled();
+  });
+
   it('case 2: valid agent + invalid password → 401', async () => {
     (prismaMock as { agent: { findUnique: jest.Mock } }).agent.findUnique = jest.fn(async () => ACTIVE_BROKER);
     const res = await callLogin({ email: 'broker@mallan.nyc', password: 'wrong', portalType: 'broker' });
@@ -98,6 +152,47 @@ describe('auth login full flow', () => {
     expect(res.status).toBe(403);
     const body = await readJson<{ error: string }>(res);
     expect(body.error).toMatch(/inactive|suspended/i);
+  });
+
+  it('does not verify an outstanding broker challenge after their account is suspended', async () => {
+    const mfa = (prismaMock as { mfaSession: { findUnique: jest.Mock; delete: jest.Mock } }).mfaSession;
+    mfa.findUnique = jest.fn(async () => ({ id: 123n, agent_id: ACTIVE_BROKER.id, attempts: 0, expires_at: new Date(Date.now() + 60_000), code_hash: 'hash' }));
+    mfa.delete = jest.fn(async () => ({}));
+    (prismaMock as { agent: { findUnique: jest.Mock } }).agent.findUnique = jest.fn(async () => ({ ...ACTIVE_BROKER, status: 'suspended' }));
+    const verify = await import('@/app/api/auth/mfa/verify/route');
+    const res = await verify.POST(makeRequest({ url: 'http://localhost/api/auth/mfa/verify', body: { mfa_session: 'test-challenge', code: 'right' } }));
+    expect(res.status).toBe(403);
+    expect(mfa.delete).toHaveBeenCalledWith({ where: { id: 123n } });
+    expect(createSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('a valid broker challenge creates the broker session only after the code verifies', async () => {
+    const mfa = (prismaMock as { mfaSession: { findUnique: jest.Mock; delete: jest.Mock } }).mfaSession;
+    mfa.findUnique = jest.fn(async () => ({ id: 124n, agent_id: ACTIVE_BROKER.id, attempts: 0, expires_at: new Date(Date.now() + 60_000), code_hash: 'hash' }));
+    mfa.delete = jest.fn(async () => ({}));
+    (prismaMock as { agent: { findUnique: jest.Mock } }).agent.findUnique = jest.fn(async () => ACTIVE_BROKER);
+    const verify = await import('@/app/api/auth/mfa/verify/route');
+    const res = await verify.POST(makeRequest({ url: 'http://localhost/api/auth/mfa/verify', body: { mfa_session: 'test-challenge', code: 'right' } }));
+    expect(res.status).toBe(200);
+    expect((createSessionMock.mock.calls[0] as unknown[]).slice(0, 3)).toEqual(['agent', 1n, 'BROKER']);
+    expect(res.headers.get('set-cookie')).toMatch(/session_token=session-token-abc/);
+  });
+
+  it('requires an actual professional principal, not merely a professional-looking client role', async () => {
+    const req = new NextRequest('http://localhost/api/idx/search', { headers: { cookie: 'session_token=synthetic-test' } });
+    (validateSession as jest.Mock).mockResolvedValueOnce({ userId: 99n, userType: 'lead', role: 'AGENT', sessionId: 'client-test' });
+    const agentGate = await requireAgentOrBroker(req);
+    expect(agentGate).toBeInstanceOf(NextResponse);
+    expect((agentGate as NextResponse).status).toBe(403);
+    (validateSession as jest.Mock).mockResolvedValueOnce({ userId: 99n, userType: 'lead', role: 'BROKER', sessionId: 'client-test' });
+    const brokerGate = await requireBroker(req);
+    expect(brokerGate).toBeInstanceOf(NextResponse);
+    expect((brokerGate as NextResponse).status).toBe(403);
+    for (const role of ['AGENT', 'BROKER']) {
+      const professional = { userId: 2n, userType: 'agent', role, sessionId: 'licensee-test' };
+      (validateSession as jest.Mock).mockResolvedValueOnce(professional);
+      expect(await requireAgentOrBroker(req)).toEqual(professional);
+    }
   });
 
   it('case 4: valid lead + valid password → session cookie set with userType:lead', async () => {

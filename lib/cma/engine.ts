@@ -11,7 +11,7 @@
  */
 import { fetchFromTrestle } from "@/lib/idx/fetch";
 import { getLiveGeography, type GeoInventory } from "@/lib/idx/geography";
-import { buildCrmIdxQuery, escapeOData } from "@/lib/search/crm-idx-filter";
+import { buildCrmIdxQuery, CRM_BATH_COMPONENT_FIELDS, escapeOData, searchSides, SEARCH_CONTRACT, type SearchSide } from "@/lib/search/crm-idx-filter";
 import { mapTrestleToCrmListing } from "@/lib/search/crm-idx-mapper";
 
 export interface CmaInput {
@@ -155,7 +155,7 @@ export const CMA_SELECT_FIELDS = [
   "SubdivisionName", "CityRegion", "PostalCode",
   "ListPrice", "OriginalListPrice", "ClosePrice", "CloseDate", "PurchaseContractDate", "ListingContractDate",
   "OnMarketDate", "OffMarketDate", "ModificationTimestamp",
-  "BedroomsTotal", "BathroomsTotalInteger", "BathroomsFull", "BathroomsHalf", "RoomsTotal", "LivingArea", "EntryLevel",
+  "BedroomsTotal", "BathroomsTotalInteger", ...CRM_BATH_COMPONENT_FIELDS, "RoomsTotal", "LivingArea", "EntryLevel",
   "YearBuilt", "StoriesTotal", "NumberOfUnitsTotal", "AssociationFee", "TaxAnnualAmount", "PhotosCount",
   "Exposures", "View", "PatioAndPorchFeatures", "DirectionFaces",
   "ListAgentFullName", "ListOfficeName", "ListOfficeMlsId", "BuyerOfficeMlsId", "BuyerFinancing",
@@ -174,7 +174,10 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
   const closePrice = typeof listing.closePrice === "number" && listing.closePrice > 0 ? listing.closePrice : null;
   const basePrice = closePrice ?? (Number(listing.price) || 0);
   const beds = listing.beds != null ? Number(listing.beds) : null;
-  const baths = listing.baths != null ? Number(listing.baths) : null;
+  // Only the mapper's verified fractional count may influence this adjustment;
+  // the numeric display column can hold an actual but different integer room count.
+  const baths = typeof listing.bathroomsFractional === "number" && Number.isFinite(listing.bathroomsFractional)
+    ? listing.bathroomsFractional : null;
   const sqft = listing.intSqft != null && Number(listing.intSqft) > 0 ? Number(listing.intSqft) : null;
   const floor = listing.floor != null && listing.floor !== "" && !Number.isNaN(Number(listing.floor)) ? Number(listing.floor) : null;
   const monthly = typeof listing.totalMonthly === "number" && listing.totalMonthly > 0 ? Math.round(listing.totalMonthly) : null;
@@ -282,10 +285,22 @@ function isoDaysAgo(days: number): string {
 }
 
 /** The Agent Search parameters for the automatic comparable search (one mapping layer, one resolver). */
+/** Use the existing search-side mapping, not a separate CMA type vocabulary.
+ * The documented legacy missing type defaults to sale; an explicit invalid value
+ * cannot silently turn a rental CMA or an unknown side into a sale.
+ */
+export function cmaSearchSide(value: unknown): SearchSide {
+  const requested = value == null ? "sale" : value;
+  if (typeof requested !== "string") throw new Error("CMA requires a sale or rental listing type");
+  const sides = searchSides(requested);
+  if (sides.length !== 1) throw new Error("CMA requires a sale or rental listing type");
+  return sides[0];
+}
+
 export function compSearchParams(subject: CmaInput, withOwnership: boolean): URLSearchParams {
   const months = subject.months && subject.months > 0 ? subject.months : 6;
   const p = new URLSearchParams();
-  p.set("type", subject.listing_type === "rental" ? "rental" : "sale");
+  p.set("type", cmaSearchSide(subject.listing_type));
   p.set("status", subject.include_active ? "Closed,Active,Pending" : "Closed");
   p.set("closeDateFrom", isoDaysAgo(Math.round(months * 30.44)));
   if (subject.neighborhood) p.set("neighborhood", subject.neighborhood);
@@ -303,15 +318,22 @@ export function compSearchParams(subject: CmaInput, withOwnership: boolean): URL
  * closed (and optionally on-market) listings in the subject's neighborhood and side.
  */
 export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompResult[]> {
+  const side = cmaSearchSide(subject.listing_type);
+  const requestedKeys = [...new Set((subject.comp_listing_keys || []).slice(0, 200).map(String).filter(Boolean))];
+  const picked = requestedKeys.length > 0;
   let geo: GeoInventory | null = null;
-  try { geo = await getLiveGeography(); } catch (err) { console.warn("[cma] live geography unavailable:", (err as Error).message); }
+  if (!picked) {
+    try { geo = await getLiveGeography(); } catch (err) { console.warn("[cma] live geography unavailable:", (err as Error).message); }
+  }
 
   let filter: string;
   let orderby = "CloseDate desc";
-  const picked = subject.comp_listing_keys && subject.comp_listing_keys.length > 0;
   if (picked) {
-    const keys = subject.comp_listing_keys!.slice(0, 200).map(quoteKey).join(",");
-    filter = `ListingKey in (${keys})`;
+    // Exact agent-picked identity still goes through the same PropertyType
+    // restriction as automatic CRM search. Price units must never be mixed.
+    const sideQuery = buildCrmIdxQuery(new URLSearchParams({ type: side, status: "*" }));
+    const keys = requestedKeys.map(quoteKey).join(",");
+    filter = `${sideQuery.filter} and ListingKey in (${keys})`;
     orderby = "ListingKey asc";
   } else {
     // Built through the Agent Search mapping layer; an ownership value Cotality does not carry is dropped, never guessed.
@@ -333,6 +355,22 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompR
     throw new Error(/abort/i.test(msg) ? "Cotality did not answer the comparable lookup within 30 seconds — try again" : msg);
   }
   const subjectKey = subject.subject_listing_key ? String(subject.subject_listing_key) : null;
+  const expectedType = SEARCH_CONTRACT.types[side];
+  if (result.records.some((r) => r.PropertyType !== expectedType)) {
+    throw new Error("Cotality returned comparables outside the requested sale/rental type");
+  }
+  // An absent key can be a key from the other side or a provider-unavailable
+  // listing. Do not silently price a different set than the agent chose.
+  if (picked) {
+    const found = new Set(result.records.map((r) => String(r.ListingKey)));
+    const requested = new Set(requestedKeys);
+    if ([...found].some((key) => !requested.has(key))) {
+      throw new Error("Cotality returned a comparable outside the selected listing identities");
+    }
+    if (requestedKeys.some((key) => key !== subjectKey && !found.has(key))) {
+      throw new Error(`One or more selected comparables are unavailable on the ${side} side. Select only available comparables for this CMA type.`);
+    }
+  }
   const comps = result.records
     .filter((r) => !subjectKey || String(r.ListingKey) !== subjectKey)
     .map((r, i) => compFromListing(subject, mapTrestleToCrmListing(r, i), subject.rates, subject.manual ? subject.manual[String(r.ListingKey)] : undefined));

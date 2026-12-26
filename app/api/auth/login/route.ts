@@ -89,11 +89,20 @@ export async function POST(req: NextRequest) {
           // Send code via email (MFA_EMAIL overrides agent email to avoid M365 same-mailbox issue)
           const mfaEmail = process.env.MFA_EMAIL || agent.email;
           const agentName = agent.first_name || 'there';
-          await sendOtpEmail(mfaEmail, code, agentName);
+          const deliveredByEmail = await sendOtpEmail(mfaEmail, code, agentName).catch(() => false);
 
-          // Also send via SMS if phone is set + Twilio configured
-          if (agent.phone) {
-            await sendOtpSms(agent.phone, code).catch(() => {});
+          // Also send via SMS if phone is set + Twilio configured. A failed e-mail
+          // must not skip a configured SMS fallback, and a failed challenge must
+          // not leave the broker sitting at a verification screen with no code.
+          const deliveredBySms = agent.phone
+            ? await sendOtpSms(agent.phone, code).catch(() => false)
+            : false;
+          if (!deliveredByEmail && !deliveredBySms) {
+            await prisma.mfaSession.delete({ where: { token: mfaToken } }).catch(() => {});
+            return NextResponse.json(
+              { error: "Unable to deliver your verification code. Please try again or contact brokerage support." },
+              { status: 503 }
+            );
           }
 
           return NextResponse.json({

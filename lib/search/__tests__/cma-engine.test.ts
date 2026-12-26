@@ -2,17 +2,27 @@
  * CMA engine on live Cotality — pure parts: the comparable built from a mapped listing, the
  * automatic search parameters (which go through the Agent Search mapping layer) and the valuation.
  */
-import { compFromListing, compSearchParams, estimateValue, type CmaInput } from "@/lib/cma/engine";
+import { compFromListing, compSearchParams, estimateValue, cmaSearchSide, type CmaInput } from "@/lib/cma/engine";
 import { buildCrmIdxQuery } from "@/lib/search/crm-idx-filter";
+import { mapTrestleToCrmListing } from "@/lib/search/crm-idx-mapper";
 import { inventoryFromPairs } from "@/lib/idx/geography";
 
 const subject: CmaInput = { property_address: "333 E 46TH STREET", unit: "2G", listing_type: "sale", property_type: "StockCooperative",
   neighborhood: "Turtle Bay", bedrooms: 1, bathrooms: 1, living_area: 700, floor: 2, months: 6 };
 
 describe("compFromListing", () => {
+  it("adjusts for actual fractional baths and never adjusts for an unknown historical fractional count", () => {
+    const raw = { StandardStatus: "Closed", ListPrice: 700000, ClosePrice: 700000, BedroomsTotal: 1, BathroomsFull: 1, BathroomsHalf: 1, BathroomsTotalInteger: 2 };
+    const exact = compFromListing(subject, mapTrestleToCrmListing(raw, 0));
+    expect(exact.bathrooms).toBe(1.5);
+    expect(exact.adjustments.find((a) => a.field === "bathrooms")?.comp_value).toBe(1.5);
+    const unknown = compFromListing(subject, mapTrestleToCrmListing({ ...raw, BathroomsFull: null, BathroomsHalf: null }, 0));
+    expect(unknown.bathrooms).toBeNull();
+    expect(unknown.adjustments.some((a) => a.field === "bathrooms")).toBe(false);
+  });
   it("uses the close price of a closed listing and adjusts to the subject", () => {
     const comp = compFromListing(subject, { wid: "123", lid: "RLS1", address: "333 E 46TH STREET", unit: "5C", neighborhood: "Turtle Bay", borough: "Manhattan",
-      status: "CLOSED", price: 800000, closePrice: 750000, closedDate: "2026-08-01T00:00:00Z", beds: 2, baths: 1, intSqft: 900, floor: 5, dom: 40 });
+      status: "CLOSED", price: 800000, closePrice: 750000, closedDate: "2026-08-01T00:00:00Z", beds: 2, baths: 1, bathroomsFractional: 1, intSqft: 900, floor: 5, dom: 40 });
     expect(comp.list_price).toBe(750000);
     expect(comp.close_price).toBe(750000);
     expect(comp.close_date).toBe("2026-08-01");
@@ -24,7 +34,7 @@ describe("compFromListing", () => {
     expect(comp.days_on_market).toBe(40);
   });
   it("uses the list price for an on-market listing and nulls what Cotality did not give", () => {
-    const comp = compFromListing(subject, { wid: "9", lid: "RLS9", status: "ACTIVE", price: 700000, closePrice: null, beds: 1, baths: 1, intSqft: null, floor: "" });
+    const comp = compFromListing(subject, { wid: "9", lid: "RLS9", status: "ACTIVE", price: 700000, closePrice: null, beds: 1, baths: 1, bathroomsFractional: 1, intSqft: null, floor: "" });
     expect(comp.list_price).toBe(700000);
     expect(comp.close_price).toBeNull();
     expect(comp.living_area).toBeNull();
@@ -57,6 +67,10 @@ describe("compSearchParams through the Agent Search mapping layer", () => {
     const p = compSearchParams({ ...subject, listing_type: "rental", include_active: true }, false);
     expect(p.get("type")).toBe("rental");
     expect(p.get("status")).toBe("Closed,Active,Pending");
+    expect(compSearchParams({ ...subject, listing_type: "rent" }, false).get("type")).toBe("rental");
+    expect(cmaSearchSide(undefined)).toBe("sale");
+    expect(() => cmaSearchSide("building")).toThrow("CMA requires a sale or rental");
+    expect(() => cmaSearchSide("typo")).toThrow("CMA requires a sale or rental");
   });
 });
 

@@ -27,6 +27,8 @@ import {
   applyLocalCriteria,
   buildCrmIdxQuery,
   carriedOn,
+  CRM_BATH_COMPONENT_FIELDS,
+  crmDisplayBathrooms,
   SEARCH_CONTRACT,
   type JoinCriterion,
   type LocalCriterion,
@@ -55,7 +57,7 @@ export const SEARCH_SELECT_FIELDS = [
   // Pricing — ListPrice is the asking price on sales and the monthly rent on rentals
   "ListPrice", "ClosePrice", "OriginalListPrice", "PreviousListPrice",
   // Rooms & size
-  "BedroomsTotal", "BathroomsFull", "BathroomsHalf", "BathroomsTotalInteger",
+  "BedroomsTotal", ...CRM_BATH_COMPONENT_FIELDS, "BathroomsTotalInteger",
   "LivingArea", "LotSizeArea", "YearBuilt", "RoomsTotal", "StoriesTotal", "NumberOfUnitsTotal",
   "EntryLevel", "Exposures",
   // Financial (DownPaymentAssistance* are Property fields — Codex #352)
@@ -170,7 +172,8 @@ function byOrder(orderby: string) {
   const terms = orderby.split(",").map((t) => { const [field, dir] = t.trim().split(/\s+/); return { field, desc: /^desc$/i.test(dir || "") }; });
   return (a: Record<string, unknown>, b: Record<string, unknown>) => {
     for (const { field, desc } of terms) {
-      const x = a[field], y = b[field];
+      const x = field === "BathroomsTotalInteger" ? crmDisplayBathrooms(a) : a[field];
+      const y = field === "BathroomsTotalInteger" ? crmDisplayBathrooms(b) : b[field];
       if (x === y || (x == null && y == null)) continue;
       if (x == null) return 1;
       if (y == null) return -1;
@@ -259,7 +262,11 @@ const readsCustomFields = (c: LocalCriterion) => c.source === "customFields" || 
 
 function selectFor(sides: SearchSide[], extra: string[]): string[] {
   return [...new Set([...SEARCH_SELECT_FIELDS, ...extra])].filter(
-    (f) => SEARCH_CONTRACT.property[f]?.select !== "REJECTED" && sides.some((s) => carriedOn(f, s)),
+    (f) => SEARCH_CONTRACT.property[f]?.select !== "REJECTED" &&
+      (sides.some((s) => carriedOn(f, s)) ||
+        // Component fields are individually live-readable (including currently empty Partial).
+        // Zero population in a snapshot mustn't erase the evidence of a future reported fraction.
+        ((CRM_BATH_COMPONENT_FIELDS as readonly string[]).includes(f) && SEARCH_CONTRACT.property[f]?.filter === "SUPPORTED")),
   );
 }
 
@@ -364,6 +371,10 @@ export async function GET(req: NextRequest) {
     // Fetch from Cotality (READ-ONLY GET). Photos are lazy-loaded by the UI through
     // /api/media/batch — Trestle rejects $expand=Media (PR-S.1c).
     const orderby = sort || "ModificationTimestamp desc";
+    // The existing professional UI sends the old field name when sorting its Baths column.
+    // Cotality cannot order the displayed fractional count. Use the existing bounded scan,
+    // then sort by exactly the mapped column; localScan.complete reports truncated scans.
+    const localBathSort = !!sort?.split(",").some((term) => /^\s*BathroomsTotalInteger(?:\s|$)/.test(term));
 
     // Linked-resource criteria (open houses, rooms, agents, offices, CustomProperty columns):
     // step 1 reads the matching keys from that resource; step 2 searches Property for them — in
@@ -412,7 +423,7 @@ export async function GET(req: NextRequest) {
       records = [];
       total = 0;
       hasMore = false;
-    } else if (query.local.length === 0 && !chunked) {
+    } else if (query.local.length === 0 && !chunked && !localBathSort) {
       const result = await fetchFromTrestle({
         filter: query.filter, select: fullSelect, orderby, count: true, top: limit, skip, maxTotal: limit,
         expandCustomProperty: expand, timeoutMs: COTALITY_TIMEOUT_MS,
@@ -426,7 +437,7 @@ export async function GET(req: NextRequest) {
       // the matches with only the fields those criteria read; step 2 loads the full records
       // for the requested page, in the same order.
       const orderFields = orderby.split(",").map((t) => t.trim().split(/\s+/)[0]);
-      const scanSelect = [...new Set(["ListingKey", ...query.select, ...orderFields])];
+      const scanSelect = [...new Set(["ListingKey", ...query.select, ...orderFields, ...(localBathSort ? CRM_BATH_COMPONENT_FIELDS : [])])];
       let scanned: Record<string, unknown>[];
       let cotalityMatches: number | null = null;
       let scanComplete: boolean;
@@ -512,6 +523,7 @@ export async function GET(req: NextRequest) {
         scanComplete = scan.records.length >= cotalityMatches;
       }
       const matched = applyLocalCriteria(scanned, query.local);
+      if (localBathSort) matched.sort(byOrder(orderby));
       localScan = { checked: scanned.length, cotalityMatches, complete: scanComplete };
       const pageKeys = matched.slice(skip, skip + limit).map((r) => String(r.ListingKey));
       total = matched.length;
@@ -522,6 +534,14 @@ export async function GET(req: NextRequest) {
         const byKey = await fetchByKeys(pageKeys, fullSelect, orderby, expand);
         records = pageKeys.map((k) => byKey.get(k)).filter((r): r is Record<string, unknown> => !!r);
       }
+    }
+
+    // A provider response that contradicts the requested property side must not
+    // enter the CRM result cache, CMA selection, or building writer.
+    const allowedPropertyTypes = new Set(query.sides.map((side) => SEARCH_CONTRACT.types[side]));
+    if (records.some((record) => typeof record.PropertyType !== "string" || !allowedPropertyTypes.has(record.PropertyType))) {
+      logger.complete("error", "Cotality returned a listing outside the requested property type");
+      return NextResponse.json({ error: "Cotality returned a listing outside the requested sale/rental type. Search not completed.", code: "PROPERTY_TYPE_MISMATCH" }, { status: 502, headers: { "Cache-Control": "private, no-store" } });
     }
 
     // Silent building upsert — populate building DB from search results
@@ -555,7 +575,7 @@ export async function GET(req: NextRequest) {
       // Photos are always lazy-loaded by the frontend (photo-loader.js → /api/media/batch)
       mediaMode: "lazy" as const,
       // Criteria applied by Mallan after retrieval; when incomplete the UI must say so
-      localCriteria: query.local.map((c) => c.criterion),
+      localCriteria: [...query.local.map((c) => c.criterion), ...(localBathSort ? ["bathrooms sort"] : [])],
       localScan,
       // Linked-resource criteria: rows matched in that resource; incomplete must be shown
       joins,

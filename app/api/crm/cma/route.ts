@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAgentOrBroker, isAuthError, logAuditEvent } from "@/lib/auth";
 import { assertWriteAllowed } from "@/lib/auth/readonly-guard";
-import { findComps, estimateValue, resolveRates, cleanManual, type CmaRates, type ManualAdjustment } from "@/lib/cma/engine";
+import { findComps, estimateValue, resolveRates, cleanManual, cmaSearchSide, type CmaRates, type ManualAdjustment } from "@/lib/cma/engine";
 import type { Prisma } from "@prisma/client";
 
 export async function GET(req: NextRequest) {
@@ -85,9 +85,11 @@ export async function POST(req: NextRequest) {
   // Comparables from LIVE Cotality: the agent's exact picks (ListingKeys) or the automatic search
   // in the subject's neighborhood (lib/cma/engine.ts). A criterion Cotality cannot serve is refused.
   let comps;
+  let cmaSide: ReturnType<typeof cmaSearchSide>;
   try {
+    cmaSide = cmaSearchSide(listing_type);
     comps = await findComps({
-      property_address, unit, borough, neighborhood, listing_type: listing_type || "sale",
+      property_address, unit, borough, neighborhood, listing_type: cmaSide,
       property_type, bedrooms, bathrooms, living_area, floor, monthly_cost: subjectMonthly,
       rates: cleanRates, manual: cleanLines,
       subject_listing_key, months, include_active,
@@ -108,7 +110,7 @@ export async function POST(req: NextRequest) {
       {
         error: "No comparable listings in live Cotality for these criteria — widen the time window, area or bedrooms.",
         code: "INSUFFICIENT_COMPS",
-        subject: { property_address, unit, borough, neighborhood, listing_type, property_type, bedrooms, bathrooms, months: months || 6 },
+        subject: { property_address, unit, borough, neighborhood, listing_type: cmaSide, property_type, bedrooms, bathrooms, months: months || 6 },
       },
       { status: 422 },
     );
@@ -122,7 +124,7 @@ export async function POST(req: NextRequest) {
       property_address,
       borough: borough || null,
       neighborhood: neighborhood || null,
-      subject_details: { unit, listing_type, property_type, bedrooms, bathrooms, living_area, floor, monthly_cost: subjectMonthly, subject_listing_key, months: months || 6, include_active: !!include_active, source: "cotality_live",
+      subject_details: { unit, listing_type: cmaSide, property_type, bedrooms, bathrooms, living_area, floor, monthly_cost: subjectMonthly, subject_listing_key, months: months || 6, include_active: !!include_active, source: "cotality_live",
         rates: cleanRates, manual: cleanLines, opinion: cleanOpinion } as unknown as Prisma.InputJsonValue,
       comps: comps as unknown as Prisma.InputJsonValue,
       adjustments: comps.map(c => c.adjustments) as unknown as Prisma.InputJsonValue,

@@ -11,9 +11,9 @@ describe("crm idx mapper", () => {
     const labels = {
       CoExclusiveAgency: "Co-Exclusive Agency",
       ExclusiveAgency: "Exclusive Agency",
-      ExclusiveRightToLease: "Exclusive Right to Lease",
-      ExclusiveRightToSell: "Exclusive Right to Sell",
-      ExclusiveRightWithException: "Exclusive Right with Exception",
+      ExclusiveRightToLease: "Exclusive Right To Lease",
+      ExclusiveRightToSell: "Exclusive Right To Sell",
+      ExclusiveRightWithException: "Exclusive Right With Exception",
       Net: "Net",
       NonExclusiveAgency: "Non-Exclusive Agency",
       Open: "Open",
@@ -40,8 +40,7 @@ describe("crm idx mapper", () => {
     expect(co.company).toBe(raw.ListOfficeName);
     expect(co.agentName).toBe(raw.ListAgentFullName);
     expect(co.listingType).toBe("Co-Exclusive Agency");
-    expect(co.coAgents[0].name).toBe(raw.CoListAgentFullName);
-    expect(co.coAgents[0].office?.name).toBe(raw.CoListOfficeName);
+    expect(co.coAgents).toMatchObject([{ name: raw.CoListAgentFullName, office: { name: raw.CoListOfficeName } }]);
   });
 
   it("maps display property type without using Apartment as a display label", () => {
@@ -162,7 +161,9 @@ describe("crm idx mapper", () => {
       AssociationFee: 1100,
       RoomsTotal: 5,
       BedroomsTotal: 2,
-      BathroomsTotalInteger: 2.5,
+      BathroomsFull: 2,
+      BathroomsHalf: 1,
+      BathroomsTotalInteger: 3,
       LivingArea: 1100,
       StandardStatus: "ActiveUnderContract",
       SubdivisionName: "Chelsea",
@@ -598,6 +599,20 @@ describe("crm idx mapper", () => {
   });
 });
 
+describe("bathroom detail from the live Cotality contract", () => {
+  it("distinguishes actual fractional counts from integer bathroom room counts", () => {
+    const fullHalf = mapTrestleToCrmListing({ BathroomsFull: 1, BathroomsHalf: 1, BathroomsTotalInteger: 2 }, 0);
+    expect(fullHalf).toMatchObject({ baths: 1.5, bathroomsFractional: 1.5, bathroomsTotalInteger: 2, bathroomCountBasis: "fractional", fullBaths: 1, halfBaths: 1 });
+    const quarter = mapTrestleToCrmListing({ BathroomsFull: 1, BathroomsHalf: 0, BathroomsOneQuarter: 1, BathroomsThreeQuarter: 1, BathroomsTotalInteger: 3 }, 0);
+    expect(quarter).toMatchObject({ baths: 2, bathroomsFractional: 2, bathroomsTotalInteger: 3, quarterBaths: 1, threeQuarterBaths: 1 });
+  });
+  it("retains historic reported room counts without pretending a missing half-bath breakdown is known", () => {
+    const historical = mapTrestleToCrmListing({ BathroomsTotalInteger: 2 }, 0);
+    expect(historical).toMatchObject({ baths: 2, bathroomsFractional: null, bathroomsTotalInteger: 2, bathroomCountBasis: "reported-rooms", fullBaths: null, halfBaths: null });
+    expect(mapTrestleToCrmListing({}, 0)).toMatchObject({ baths: null, bathroomsFractional: null, bathroomCountBasis: "not-reported" });
+  });
+});
+
 describe("agent and office contact from the live ListAgent / ListOffice / CoList fields", () => {
   const raw = {
     ListingId: "C1", ListingKey: "1", PropertyType: "Residential", StandardStatus: "Active", ListPrice: 1,
@@ -612,6 +627,14 @@ describe("agent and office contact from the live ListAgent / ListOffice / CoList
     expect(l.agent).toMatchObject({ name: "Ann Agent", mlsId: "111", email: "ann@example.com", directPhone: "212-555-0101", url: "ann.example.com", photo: null });
     expect(l.office).toMatchObject({ name: "Office One", phone: "212-555-0100", email: "info@one.example", url: "https://one.example" });
     expect(l.agentPhone).toBe("212-555-0101");
+  });
+  it("rejects placeholder text as a phone without changing real attribution or valid numbers", () => {
+    const l = mapTrestleToCrmListing({ ...raw, ListOfficePhone: "not reported", ListAgentDirectPhone: "not supplied", CoListOffice2Phone: "N/A - N/A" }, 0) as Record<string, any>;
+    expect(l.agent.directPhone).toBeNull();
+    expect(l.agent.preferredPhone).toBe("212-555-0101");
+    expect(l.agentPhone).toBe("212-555-0101");
+    expect(l.office).toMatchObject({ name: "Office One", phone: null });
+    expect(l.coAgents[0].office).toMatchObject({ name: "Office Two", phone: null });
   });
   it("pairs each co-listing agent with the office in the same slot", () => {
     const l = mapTrestleToCrmListing(raw as Record<string, unknown>, 0) as unknown as Record<string, any>;

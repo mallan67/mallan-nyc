@@ -46,15 +46,21 @@ describe("live contract facts the mapping relies on", () => {
 describe("listing type — two mappings", () => {
   it("sale searches Residential only", () => {
     expect(q({ type: "sale" }).filter).toContain("PropertyType eq 'Residential'");
+    expect(q({ type: "sale" }).filter).not.toContain("ResidentialLease");
   });
 
   it("rental searches ResidentialLease only", () => {
     expect(q({ type: "rental" }).filter).toContain("PropertyType eq 'ResidentialLease'");
     expect(q({ type: "rent" }).filter).toContain("PropertyType eq 'ResidentialLease'");
+    expect(q({ type: "rental" }).filter).not.toContain("PropertyType eq 'Residential'");
   });
 
-  it("building search spans both", () => {
+  it("building search spans both, but an invalid explicit type is refused", () => {
     expect(q({}).filter).toContain("(PropertyType eq 'Residential' or PropertyType eq 'ResidentialLease')");
+    expect(q({ type: "building" }).refused).toEqual([]);
+    for (const type of ["typo", "Residential", ""]) {
+      expect(q({ type }).refused).toEqual(expect.arrayContaining([expect.objectContaining({ criterion: "type", field: "PropertyType" })]));
+    }
   });
 
   it("a rental-only field is refused on a sale search and executed on a rental search", () => {
@@ -112,6 +118,13 @@ describe("status — StandardStatus only", () => {
       .toContain("(StandardStatus eq 'Active' or StandardStatus eq 'Pending' or (StandardStatus eq 'Active' and BackOnMarketTimestamp ne null))");
   });
 
+  it("keeps Sold and Rented labels in their proper search sides", () => {
+    for (const status of ["Sold", "SoldThruUs", "Financed", "NoFinancing"]) expect(q({ type: "rental", status }).refused.length).toBeGreaterThan(0);
+    for (const status of ["Rented", "RentedThruUs"]) expect(q({ type: "sale", status }).refused.length).toBeGreaterThan(0);
+    expect(q({ status: "Sold" }).filter).toContain("(StandardStatus eq 'Closed' and PropertyType eq 'Residential')");
+    expect(q({ status: "Rented" }).filter).toContain("(StandardStatus eq 'Closed' and PropertyType eq 'ResidentialLease')");
+  });
+
   it("refuses a sub-status whose live field no record of that side carries", () => {
     const r = q({ type: "rental", status: "NoFinancing" }); // BuyerFinancing: sale records only, live 2026-10-24
     expect(r.refused[0]).toMatchObject({ criterion: "status", field: "BuyerFinancing" });
@@ -147,10 +160,42 @@ describe("ranges and dates", () => {
     }).filter;
     for (const clause of [
       "ListPrice ge 1000000", "ListPrice le 2000000", "BedroomsTotal ge 2", "BedroomsTotal le 4",
-      "BathroomsTotalInteger ge 1.5", "BathroomsTotalInteger le 3", "RoomsTotal ge 3", "RoomsTotal le 6",
+      "BathroomsFull ne null", "BathroomsHalf ne null", "BathroomsFull le 3", "RoomsTotal ge 3", "RoomsTotal le 6",
       "LivingArea ge 800", "LivingArea le 2000", "YearBuilt ge 1900", "YearBuilt le 1946",
       "StoriesTotal ge 6", "NumberOfUnitsTotal ge 10",
     ]) expect(f).toContain(clause);
+  });
+
+  it("uses the live integer component bounds and exact fractional criterion on both search sides", () => {
+    for (const type of ["sale", "rental"]) {
+      const r = q({ type, minBaths: "1.5", maxBaths: "2" });
+      expect(r.refused).toEqual([]);
+      expect(r.filter).not.toContain("BathroomsTotalInteger ge");
+      expect(r.filter).toContain("BathroomsFull eq 1 and BathroomsHalf ge 1 and BathroomsHalf le 2");
+      expect(r.filter).toContain("BathroomsOneQuarter gt 0");
+      expect(r.filter).toContain("BathroomsThreeQuarter gt 0");
+      const rows = [
+        { BathroomsFull: 1, BathroomsHalf: 1, BathroomsTotalInteger: 2 },
+        { BathroomsFull: 1, BathroomsHalf: 0, BathroomsOneQuarter: 1, BathroomsTotalInteger: 2 },
+        { BathroomsFull: 1, BathroomsHalf: 0, BathroomsThreeQuarter: 1, BathroomsTotalInteger: 2 },
+        { BathroomsFull: 2, BathroomsHalf: 0, BathroomsTotalInteger: 2 },
+        { BathroomsFull: 2, BathroomsHalf: 1, BathroomsTotalInteger: 3 },
+        { BathroomsFull: null, BathroomsHalf: null, BathroomsTotalInteger: 2 },
+        { BathroomsFull: 1, BathroomsHalf: 1, BathroomsPartial: 1, BathroomsTotalInteger: 3 },
+      ];
+      expect(applyLocalCriteria(rows, r.local)).toEqual([rows[0], rows[2], rows[3]]);
+    }
+  });
+
+  it("accepts exact custom quarter boundaries, rejects malformed or reversed ranges, and keeps large custom bounds exact", () => {
+    const row = { BathroomsFull: 1, BathroomsHalf: 0, BathroomsOneQuarter: 1 };
+    const other = { BathroomsFull: 1, BathroomsHalf: 1 };
+    expect(applyLocalCriteria([row, other], q({ type: "sale", minBaths: "1.25", maxBaths: "1.25" }).local)).toEqual([row]);
+    const invalidRanges: Record<string, string>[] = [{ minBaths: "bad" }, { minBaths: "3", maxBaths: "2" }, { minBaths: "-1" }];
+    for (const params of invalidRanges) {
+      expect(q({ type: "sale", ...params }).refused.map((x) => x.criterion)).toContain("bathrooms");
+    }
+    expect(applyLocalCriteria([row, { BathroomsFull: 23, BathroomsHalf: 0 }], q({ minBaths: "20" }).local)).toEqual([{ BathroomsFull: 23, BathroomsHalf: 0 }]);
   });
 
   it("monthly rent is ListPrice on a rental search", () => {
@@ -317,6 +362,11 @@ describe("derived criteria (documented LOCAL semantics)", () => {
     expect(r.filter).toContain("PreviousListPrice ne null");
     const kept = applyLocalCriteria([{ ListPrice: 900, PreviousListPrice: 1000 }, { ListPrice: 1100, PreviousListPrice: 1000 }], r.local);
     expect(kept).toEqual([{ ListPrice: 900, PreviousListPrice: 1000 }]);
+  });
+
+  it("does not infer a last price change from missing or zero prices", () => {
+    const records = [{ ListPrice: 900, PreviousListPrice: null }, { ListPrice: 900, PreviousListPrice: 0 }, { ListPrice: 0, PreviousListPrice: 1000 }, { ListPrice: 1100, PreviousListPrice: 1000 }];
+    expect(applyLocalCriteria(records, withBoxes("sale", { PriceChangeDirection: ["increase", "decrease"] }).local)).toEqual([records[3]]);
   });
 
   it("days on market, on-market statuses: exact on OnMarketDate, executed by Cotality", () => {
@@ -585,9 +635,23 @@ describe("refused visibly — never dropped", () => {
   });
 });
 
+describe("OwnerPays contract", () => {
+  it("refuses the legacy OP Boolean without substituting a broker fee or a different expense", () => {
+    const old = withBoxes("rental", { OwnerPays: ["true"] });
+    expect(old.refused).toEqual(expect.arrayContaining([expect.objectContaining({ field: "OwnerPays", reason: expect.stringContaining("not an owner-paid broker fee") })]));
+    expect(old.filter).not.toMatch(/OwnerPays|Compensation|ConcessionsBuyerBrokerFee/);
+    const expenses = withBoxes("rental", { OwnerPays: ["Gas", "HotWater"] });
+    expect(expenses.refused).toEqual([]);
+    expect(expenses.filter).toContain("OwnerPays has");
+    expect(expenses.filter).toContain("Gas");
+    expect(expenses.filter).toContain("HotWater");
+  });
+});
+
 describe("Fair Housing", () => {
   it("refuses a Diplomats criterion in any field, including the REBNY BuildingRules key", () => {
-    for (const boxes of [{ CRM: ["DiplomatsAllowed"] }, { BuildingRules: ["DiplomatsAllowed"] }]) {
+    const criteria: Record<string, string[]>[] = [{ CRM: ["DiplomatsAllowed"] }, { BuildingRules: ["DiplomatsAllowed"] }];
+    for (const boxes of criteria) {
       const r = withBoxes("sale", boxes);
       expect(r.filter).not.toMatch(/Diplomat/i);
       expect(r.local).toEqual([]);
