@@ -124,7 +124,7 @@ export interface CompResult {
   neighborhood: string | null;
   borough: string | null;
   status: string;
-  /** Close price for closed listings, otherwise the list price */
+  /** Actual asking price, distinct from the achieved close price. */
   list_price: number;
   close_price: number | null;
   close_date: string | null;
@@ -186,8 +186,10 @@ const quoteKey = (k: string) => `'${escapeOData(String(k))}'`;
 export function compFromListing(subject: CmaInput, listing: Record<string, unknown>, rates?: CmaRates | null, manual?: ManualAdjustment[] | null, verifiedSubjectBaths: number | null = null): CompResult {
   const R = resolveRates(rates ?? subject.rates);
   const status = String(listing.status || "");
-  const closePrice = typeof listing.closePrice === "number" && listing.closePrice > 0 ? listing.closePrice : null;
-  const basePrice = closePrice ?? (Number(listing.price) || 0);
+  const rental = cmaSearchSide(subject.listing_type) === "rental";
+  const listPrice = Number.isFinite(Number(listing.price)) && Number(listing.price) > 0 ? Number(listing.price) : 0;
+  const closePrice = status === "CLOSED" && typeof listing.closePrice === "number" && listing.closePrice > 0 ? listing.closePrice : null;
+  const basePrice = status === "CLOSED" ? (closePrice ?? 0) : listPrice;
   const beds = listing.beds != null ? Number(listing.beds) : null;
   // Only the mapper's verified fractional count may influence this adjustment;
   // the numeric display column can hold an actual but different integer room count.
@@ -195,7 +197,7 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
     ? listing.bathroomsFractional : null;
   const sqft = listing.intSqft != null && Number(listing.intSqft) > 0 ? Number(listing.intSqft) : null;
   const floor = listing.floor != null && listing.floor !== "" && !Number.isNaN(Number(listing.floor)) ? Number(listing.floor) : null;
-  const monthly = typeof listing.totalMonthly === "number" && listing.totalMonthly > 0 ? Math.round(listing.totalMonthly) : null;
+  const monthly = !rental && typeof listing.totalMonthly === "number" && listing.totalMonthly > 0 ? Math.round(listing.totalMonthly) : null;
   const adjustments: Adjustment[] = [];
   let adjusted = basePrice;
 
@@ -235,7 +237,7 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
   }
   // Monthlies: a comparable that costs more to carry each month sold for less than the subject would
   // (Maya 2026-10-27: "the maint is better than the other units"); priced per $100/month.
-  if (R.monthly_per_100 > 0 && subject.monthly_cost && subject.monthly_cost > 0 && monthly != null) {
+  if (!rental && basePrice > 0 && R.monthly_per_100 > 0 && subject.monthly_cost && subject.monthly_cost > 0 && monthly != null) {
     const diff = monthly - subject.monthly_cost;
     if (Math.abs(diff) >= 25) {
       const adj = (diff / 100) * R.monthly_per_100;
@@ -260,11 +262,11 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
     if (areaDiff < 0.1) similarity += 15;
     else if (areaDiff < 0.2) similarity += 10;
   }
-  // Broker data errors Cotality passes through (e.g. a close date in the year 2121) are kept visible
-  // but weigh little, so they cannot steer a valuation.
+  // Keep anomalous or incomplete evidence visible without treating an asking price as a closed deal.
   let dataNote: string | null = null;
   const closeDate = listing.closedDate ? String(listing.closedDate).slice(0, 10) : null;
-  if (closeDate && closeDate > new Date().toISOString().slice(0, 10)) { dataNote = `close date ${closeDate} is in the future (Cotality data error)`; similarity = Math.min(similarity, 20); }
+  if (status === "CLOSED" && closeDate && closeDate > new Date().toISOString().slice(0, 10)) { dataNote = `close date ${closeDate} is in the future (Cotality data error)`; similarity = Math.min(similarity, 20); }
+  else if (status === "CLOSED" && !closePrice) { dataNote = "Close price is not reported by Cotality"; }
 
   return {
     listing_key: String(listing.wid || listing.id || ""),
@@ -274,14 +276,14 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
     neighborhood: listing.neighborhood ? String(listing.neighborhood) : null,
     borough: listing.borough ? String(listing.borough) : null,
     status,
-    list_price: basePrice,
+    list_price: listPrice,
     close_price: closePrice,
     close_date: listing.closedDate ? String(listing.closedDate).slice(0, 10) : null,
     bedrooms: beds,
     bathrooms: baths,
     living_area: sqft,
     floor,
-    price_per_sqft: sqft ? Math.round(basePrice / sqft) : null,
+    price_per_sqft: sqft && basePrice > 0 ? Math.round(basePrice / sqft) : null,
     days_on_market: typeof listing.dom === "number" ? listing.dom : null,
     monthly_cost: monthly,
     exposures: listing.exposures ? String(listing.exposures) : null,
@@ -290,7 +292,7 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
     year_built: listing.yearBuilt != null && Number.isFinite(Number(listing.yearBuilt)) && Number(listing.yearBuilt) > 0 ? Number(listing.yearBuilt) : null,
     similarity_score: Math.min(100, similarity),
     adjustments,
-    adjusted_price: Math.round(adjusted),
+    adjusted_price: basePrice > 0 ? Math.round(adjusted) : 0,
     data_note: dataNote,
   };
 }
@@ -320,6 +322,7 @@ export function compSearchParams(subject: CmaInput, withOwnership: boolean): URL
   p.set("closeDateFrom", isoDaysAgo(Math.round(months * 30.44)));
   if (subject.neighborhood) p.set("neighborhood", subject.neighborhood);
   else if (subject.borough) p.set("borough", subject.borough);
+  else if (subject.property_address) p.set("address", subject.property_address);
   if (subject.bedrooms != null) {
     p.set("minBeds", String(Math.max(0, subject.bedrooms - 1)));
     p.set("maxBeds", String(subject.bedrooms + 1));
@@ -356,13 +359,22 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CmaCo
     filter = `${sideFilter} and ListingKey in (${keys})`;
     orderby = "ListingKey asc";
   } else {
-    // Built through the Agent Search mapping layer; an ownership value Cotality does not carry is dropped, never guessed.
-    let query = buildCrmIdxQuery(compSearchParams(subject, true), geo);
-    if (query.refused.some((r) => r.field === "CommonInterest")) query = buildCrmIdxQuery(compSearchParams(subject, false), geo);
-    if (query.refused.length > 0) {
-      throw new Error("Comparable criteria not available in Cotality: " + query.refused.map((r) => `${r.criterion}: ${r.reason}`).join("; "));
+    // Apply the same criteria mapping to both status families. CloseDate is only
+    // meaningful for closed transactions; do not put it on active/pending context.
+    const closed = compSearchParams(subject, true);
+    closed.set("status", "Closed");
+    const queries = [buildCrmIdxQuery(closed, geo)];
+    if (subject.include_active) {
+      const market = new URLSearchParams(closed);
+      market.set("status", "Active,ActiveUnderContract,Pending");
+      market.delete("closeDateFrom");
+      queries.push(buildCrmIdxQuery(market, geo));
     }
-    filter = query.filter;
+    const refused = queries.flatMap(q => q.refused);
+    if (refused.length) {
+      throw new Error("Comparable criteria not available in Cotality: " + refused.map(r => `${r.criterion}: ${r.reason}`).join("; "));
+    }
+    filter = queries.map(q => "(" + q.filter + ")").join(" or ");
   }
 
   // A CMA save is one request the agent waits for: give a slow Cotality answer 30 s (the 10 s
@@ -425,11 +437,12 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CmaCo
   return { comps: picked ? comps : comps.sort((a, b) => b.similarity_score - a.similarity_score).slice(0, maxComps), subject_bathrooms: evidence };
 }
 
-/** Estimate value from comps (weighted average of adjusted prices). */
+/** The weighted estimate uses achieved prices; active/pending comparables remain in the report as market context. */
 export function estimateValue(comps: CompResult[]): { estimated: number; low: number; high: number } {
-  if (comps.length === 0) return { estimated: 0, low: 0, high: 0 };
-  const totalWeight = comps.reduce((s, c) => s + c.similarity_score, 0);
-  const weightedAvg = comps.reduce((s, c) => s + c.adjusted_price * c.similarity_score, 0) / totalWeight;
+  const evidence = comps.filter(c => c.status === "CLOSED" && c.close_price != null && c.close_price > 0 && c.adjusted_price > 0 && c.similarity_score > 0 && (!c.close_date || c.close_date <= new Date().toISOString().slice(0, 10)));
+  if (evidence.length === 0) return { estimated: 0, low: 0, high: 0 };
+  const totalWeight = evidence.reduce((s, c) => s + c.similarity_score, 0);
+  const weightedAvg = evidence.reduce((s, c) => s + c.adjusted_price * c.similarity_score, 0) / totalWeight;
   const margin = 0.05; // ±5%
   return { estimated: Math.round(weightedAvg), low: Math.round(weightedAvg * (1 - margin)), high: Math.round(weightedAvg * (1 + margin)) };
 }

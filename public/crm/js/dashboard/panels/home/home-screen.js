@@ -356,8 +356,8 @@ var HomeScreen = (function () {
         report_type: reportType,
         period: 'current',
       }),
-    }).then(function () {
-      CRM.toast('Market report requested', 'success');
+    }).then(function (res) {
+      CRM.showMarketReport(res.report);
     }).catch(function (err) {
       CRM.toast('Failed to generate report: ' + (err.message || 'Unknown error'), 'error');
     });

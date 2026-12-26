@@ -32,7 +32,7 @@ describe("compFromListing", () => {
   it("uses the close price of a closed listing and adjusts to the subject", () => {
     const comp = compFromListing(subject, { wid: "123", lid: "RLS1", address: "333 E 46TH STREET", unit: "5C", neighborhood: "Turtle Bay", borough: "Manhattan",
       status: "CLOSED", price: 800000, closePrice: 750000, closedDate: "2026-08-01T00:00:00Z", beds: 2, baths: 1, bathroomsFractional: 1, intSqft: 900, floor: 5, dom: 40 }, null, null, 1);
-    expect(comp.list_price).toBe(750000);
+    expect(comp.list_price).toBe(800000);
     expect(comp.close_price).toBe(750000);
     expect(comp.close_date).toBe("2026-08-01");
     expect(comp.price_per_sqft).toBe(833);
@@ -128,7 +128,7 @@ describe("compSearchParams through the Agent Search mapping layer", () => {
     expect(q.filter).toContain("BedroomsTotal le 2");
     expect(q.filter).toMatch(/CloseDate ge \d{4}-\d{2}-\d{2}/);
   });
-  it("refuses an ownership value Cotality does not carry so the engine can retry without it", () => {
+  it("refuses an ownership value Cotality does not carry instead of inventing a match", () => {
     const q = buildCrmIdxQuery(compSearchParams({ ...subject, property_type: "Condo" }, true), geo);
     expect(q.refused.map((r) => r.field)).toEqual(["CommonInterest"]);
     expect(buildCrmIdxQuery(compSearchParams({ ...subject, property_type: "Condo" }, false), geo).refused).toEqual([]);
@@ -147,13 +147,36 @@ describe("compSearchParams through the Agent Search mapping layer", () => {
 describe("estimateValue", () => {
   it("weights adjusted prices by similarity with a ±5% range", () => {
     const comps = [
-      { adjusted_price: 1_000_000, similarity_score: 100 },
-      { adjusted_price: 500_000, similarity_score: 50 },
+      { status: "CLOSED", close_price: 1_000_000, adjusted_price: 1_000_000, similarity_score: 100 },
+      { status: "CLOSED", close_price: 500_000, adjusted_price: 500_000, similarity_score: 50 },
+      { status: "ACTIVE", close_price: null, adjusted_price: 20_000_000, similarity_score: 100 },
     ] as unknown as Parameters<typeof estimateValue>[0];
     const v = estimateValue(comps);
     expect(v.estimated).toBe(833333);
     expect(v.low).toBe(791667);
     expect(v.high).toBe(875000);
     expect(estimateValue([])).toEqual({ estimated: 0, low: 0, high: 0 });
+  });
+});
+
+describe("sale and rental price evidence", () => {
+  it("never capitalizes a rent into sale dollars or treats an unreported close as the asking price", () => {
+    const rentalSubject = { ...subject, listing_type: "rental", monthly_cost: 4000 };
+    const rates = { monthly_per_100: 24000, floor: 0, bedroom: 0, living_area: 0 };
+    const closed = compFromListing(rentalSubject, { wid: "TEST-R1", status: "CLOSED", price: 4500, closePrice: 4200, totalMonthly: 4500 }, rates);
+    const active = compFromListing(rentalSubject, { wid: "TEST-R2", status: "ACTIVE", price: 9000, closePrice: 8000, totalMonthly: 9000 }, rates);
+    const unknown = compFromListing(rentalSubject, { wid: "TEST-R3", status: "CLOSED", price: 12000 }, rates);
+    expect(closed).toMatchObject({ list_price: 4500, close_price: 4200, adjusted_price: 4200, monthly_cost: null, adjustments: [] });
+    expect(active).toMatchObject({ list_price: 9000, close_price: null, adjusted_price: 9000, monthly_cost: null });
+    expect(unknown).toMatchObject({ close_price: null, adjusted_price: 0 });
+    expect(estimateValue([closed, active, unknown]).estimated).toBe(4200);
+    expect(estimateValue([active, unknown]).estimated).toBe(0);
+  });
+
+  it("uses the subject building instead of an unrestricted citywide search when geography is absent", () => {
+    const q = buildCrmIdxQuery(compSearchParams({ ...subject, neighborhood: undefined, borough: undefined }, true));
+    expect(q.refused).toEqual([]);
+    expect(q.filter).toContain("StreetNumber");
+    expect(q.filter).toContain("333");
   });
 });

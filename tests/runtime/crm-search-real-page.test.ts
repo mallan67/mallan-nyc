@@ -746,3 +746,67 @@ describe('saved attendance criteria on the real CRM page', () => {
     });
   }
 });
+
+describe('CMA transaction-side isolation and distinct price criteria', () => {
+  it('keeps original-price reduction different from most recent price decrease', () => {
+    w.toggleSearchType('general'); w.toggleSearchMode('advanced'); w.toggleSearchTab('sale');
+    const reduction = d.querySelector('input[data-field="PriceBelowOriginalPct"][data-value="gt:0"]') as HTMLInputElement;
+    const recent = d.querySelector('select[data-field="PriceChangeDirection"]') as HTMLSelectElement;
+    expect(reduction).not.toBeNull();
+    expect(recent).not.toBeNull();
+    reduction.checked = true; recent.value = 'decrease';
+    const criteria = w.collectSearchCriteria();
+    expect(criteria.checkboxFilters.PriceBelowOriginalPct).toEqual(['gt:0']);
+    expect(criteria.checkboxFilters.PriceChangeDirection).toEqual(['decrease']);
+    const q = buildCrmIdxQuery(new URLSearchParams({ type: 'sale', checkboxFilters: JSON.stringify(criteria.checkboxFilters) }));
+    expect(q.refused).toEqual([]);
+    const both = { ListPrice: 90, OriginalListPrice: 100, PreviousListPrice: 95 };
+    const originalOnly = { ListPrice: 90, OriginalListPrice: 100, PreviousListPrice: 80 };
+    const recentOnly = { ListPrice: 110, OriginalListPrice: 100, PreviousListPrice: 120 };
+    expect(applyLocalCriteria([both, originalOnly, recentOnly], q.local)).toEqual([both]);
+  });
+
+  it('uses rental price choices and closed-price ranges; drops responses from the previous sale side', async () => {
+    const original = w.MallanAPI.idx.search;
+    const pending: Array<{ params: Record<string, string>; resolve: (v: unknown) => void }> = [];
+    w.MallanAPI.idx.search = (params: Record<string, string>) => new Promise(resolve => pending.push({ params, resolve }));
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('sale'); w.compClearCriteria();
+      w.openCompPage('building');
+      const select = d.getElementById('compBuildingMinPrice') as HTMLSelectElement;
+      const saleChoices = [...select.options].map(o => o.value);
+      (d.getElementById('compBuildingAddress') as HTMLInputElement).value = '10 Test Avenue';
+      w.compAddBuilding(); w.compSearch('building');
+      const saleRequests = pending.slice();
+      expect(saleRequests.length).toBeGreaterThan(0);
+      expect(saleRequests.every(r => r.params.type === 'sale')).toBe(true);
+
+      w.toggleCompSaleRent('rent');
+      const rentChoices = [...select.options].map(o => o.value);
+      expect(rentChoices).not.toEqual(saleChoices);
+      const value = rentChoices.find(v => Number(v) > 0);
+      expect(value).toBeDefined(); select.value = value!;
+      w.compSearch('building');
+      const rentRequests = pending.slice(saleRequests.length);
+      expect(rentRequests.length).toBeGreaterThan(0);
+      expect(rentRequests.every(r => r.params.type === 'rental')).toBe(true);
+      const closed = rentRequests.find(r => r.params.status === 'Closed');
+      expect(closed).toBeDefined();
+      expect(JSON.parse(closed!.params.fieldRanges)).toMatchObject({ ClosePrice: { min: value } });
+      expect(buildCrmIdxQuery(new URLSearchParams(closed!.params)).refused).toEqual([]);
+
+      rentRequests.forEach(r => r.resolve({ listings: [{ id: 'TEST-RENT', wid: 'RENT-KEY', address: 'Rental evidence', listingCategory: 'rental', status: 'CLOSED', price: 4300, closePrice: 4200 }], total: 1 }));
+      await sleep(30);
+      saleRequests.forEach(r => r.resolve({ listings: [{ id: 'TEST-SALE', address: 'Stale sale evidence', listingCategory: 'sale', status: 'CLOSED', price: 800000, closePrice: 790000 }], total: 1 }));
+      await sleep(30);
+      const output = d.getElementById('compBuildingResults')!.textContent || '';
+      expect(output).toContain('Rental evidence');
+      expect(output).toContain('4,200');
+      expect(output).not.toContain('Stale sale evidence');
+      expect(output).not.toContain('790,000');
+    } finally {
+      w.MallanAPI.idx.search = original;
+      w.compClearCriteria(); w.toggleCompSaleRent('sale'); w.toggleSearchType('general');
+    }
+  });
+});

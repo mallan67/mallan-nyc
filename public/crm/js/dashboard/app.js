@@ -1069,6 +1069,19 @@ var CRM = (function () {
     document.addEventListener('keydown', _modalKeyHandler);
   }
 
+  // Render market reports in the dashboard's existing shared modal.
+  function showMarketReport(report) {
+    if (!report || !Array.isArray(report.sections)) { toast('No market report returned.', 'error'); return; }
+    function safe(value) { return E(String(value == null ? '' : value)); }
+    function money(value, rent) { return Number(value) > 0 ? '$' + Number(value).toLocaleString('en-US') + (rent ? '/mo' : '') : '—'; }
+    var html = '<p class="text-xs text-gray-500 mb-3">' + safe(report.generated_at) + ' · current active listings</p>';
+    html += '<div class="space-y-3">' + report.sections.map(function(section) {
+      var stats = section.stats || {}, rent = section.listing_type === 'rent';
+      return '<div class="border rounded-lg p-3"><h4 class="font-semibold text-sm">' + safe(section.property_type) + (rent ? ' · Rentals' : ' · Sales') + '</h4><p class="text-xs text-gray-600 mt-1">' + safe(stats.active_count) + ' matched · ' + safe(section.sample_size) + ' returned</p><div class="grid grid-cols-3 gap-3 mt-2 text-xs"><div><span class="text-gray-500">Median asking ' + (rent ? 'rent' : 'price') + '</span><div class="font-bold">' + safe(money(stats.median_price, rent)) + '</div></div><div><span class="text-gray-500">Average</span><div class="font-bold">' + safe(money(stats.avg_price, rent)) + '</div></div><div><span class="text-gray-500">Range</span><div class="font-bold">' + safe(money(stats.price_range && stats.price_range.min, rent)) + ' – ' + safe(money(stats.price_range && stats.price_range.max, rent)) + '</div></div></div></div>';
+    }).join('') + '</div><div class="whitespace-pre-line text-sm text-gray-700 mt-4">' + safe(report.narrative) + '</div><p class="text-xs text-gray-500 mt-3">' + safe(report.ai_draft_disclaimer) + '</p><p class="text-xs text-gray-500 mt-2">' + safe(report.disclaimer) + '</p>';
+    openModal(report.title || 'Market Report', html, { size: 'lg' });
+  }
+
   function closeModal(event) {
     if (event && event.target !== event.currentTarget) return;
     var overlay = document.getElementById('modalOverlay');
@@ -1836,6 +1849,7 @@ var CRM = (function () {
     closeSidebar: closeSidebar,
     toggleGroup: toggleGroup,
     toast: toast,
+    showMarketReport: showMarketReport,
     openModal: openModal,
     closeModal: closeModal,
     showNotifications: showNotifications,

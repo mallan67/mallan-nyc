@@ -1228,8 +1228,8 @@ var RentalsCRM = (function () {
       _wsTab('pitch');
     } else if (action === 'send_market_report') {
       CRM.toast('Generating market report...', 'info');
-      MallanAPI._fetch('/api/crm/market-report', { method: 'POST', body: JSON.stringify({ borough: cl.borough, neighborhoods: cl.neighborhood ? [cl.neighborhood] : [] }) })
-        .then(function () { CRM.toast('Market report generated!', 'success'); })
+      MallanAPI._fetch('/api/crm/market-report', { method: 'POST', body: JSON.stringify({ report_type: 'rent', borough: cl.borough, neighborhoods: cl.neighborhood ? [cl.neighborhood] : [] }) })
+        .then(function (res) { CRM.showMarketReport(res.report); })
         .catch(function () { CRM.toast('Report generation failed', 'error'); });
     } else if (action === 'schedule_open_house') {
       _scheduleShowing();

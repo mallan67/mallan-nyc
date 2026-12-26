@@ -52,12 +52,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   const { property_address, unit, borough, neighborhood, listing_type, property_type, bedrooms, bathrooms, living_area, floor, notes,
-    subject_listing_key, comp_listing_keys, months, include_active, monthly_cost, rates, manual, opinion } = body as {
+    subject_listing_key, comp_listing_keys, months, include_active, monthly_cost, subject_rent, rates, manual, opinion } = body as {
     property_address?: string; unit?: string; borough?: string; neighborhood?: string; listing_type?: string;
     property_type?: string; bedrooms?: number; bathrooms?: number; living_area?: number;
     floor?: number; notes?: string; subject_listing_key?: string; comp_listing_keys?: string[]; months?: number; include_active?: boolean;
     /** The subject's monthlies (maintenance / CC + taxes per month), kept with the record so a reopened CMA shows it */
     monthly_cost?: number;
+    /** Monthly asking/achieved rent of the subject on the rental side. */
+    subject_rent?: number;
     /** The agent's adjustment rules and per-comparable lines (Broker Price Opinion), kept with the record */
     rates?: CmaRates; manual?: Record<string, unknown[]>;
     /** The broker's own price opinion for the report */
@@ -67,8 +69,14 @@ export async function POST(req: NextRequest) {
   if (!property_address) {
     return NextResponse.json({ error: "property_address is required" }, { status: 400 });
   }
-  const subjectMonthly = typeof monthly_cost === "number" && monthly_cost > 0 ? Math.round(monthly_cost) : undefined;
+  let cmaSide: ReturnType<typeof cmaSearchSide>;
+  try { cmaSide = cmaSearchSide(listing_type); } catch (err) {
+    return NextResponse.json({ error: (err as Error).message, code: "CRITERIA_UNAVAILABLE" }, { status: 422 });
+  }
+  const subjectMonthly = cmaSide === "sale" && typeof monthly_cost === "number" && monthly_cost > 0 ? Math.round(monthly_cost) : undefined;
+  const subjectRent = cmaSide === "rental" && typeof subject_rent === "number" && subject_rent > 0 ? Math.round(subject_rent) : undefined;
   const cleanRates = resolveRates(rates);
+  if (cmaSide === "rental") cleanRates.monthly_per_100 = 0;
   const cleanLines: Record<string, ManualAdjustment[]> = {};
   if (manual && typeof manual === "object") {
     for (const [key, lines] of Object.entries(manual).slice(0, 200)) {
@@ -85,9 +93,7 @@ export async function POST(req: NextRequest) {
   // Comparables from LIVE Cotality: the agent's exact picks (ListingKeys) or the automatic search
   // in the subject's neighborhood (lib/cma/engine.ts). A criterion Cotality cannot serve is refused.
   let compResult: Awaited<ReturnType<typeof findComps>>;
-  let cmaSide: ReturnType<typeof cmaSearchSide>;
   try {
-    cmaSide = cmaSearchSide(listing_type);
     compResult = await findComps({
       property_address, unit, borough, neighborhood, listing_type: cmaSide,
       property_type, bedrooms, bathrooms, living_area, floor, monthly_cost: subjectMonthly,
@@ -118,7 +124,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const valuation = estimateValue(comps);
+  // No achieved-price evidence: keep selected comparables and agent opinion, not a fictitious $0 valuation.
+  const estimate = estimateValue(comps);
+  const valuation = estimate.estimated > 0 ? estimate : null;
 
   const report = await prisma.cmaReport.create({
     data: {
@@ -126,13 +134,13 @@ export async function POST(req: NextRequest) {
       property_address,
       borough: borough || null,
       neighborhood: neighborhood || null,
-      subject_details: { unit, listing_type: cmaSide, property_type, bedrooms, bathrooms, bathrooms_fractional: subject_bathrooms.fractional, bathrooms_provenance: subject_bathrooms, living_area, floor, monthly_cost: subjectMonthly, subject_listing_key, months: months || 6, include_active: !!include_active, source: "cotality_live",
+      subject_details: { unit, listing_type: cmaSide, property_type, bedrooms, bathrooms, bathrooms_fractional: subject_bathrooms.fractional, bathrooms_provenance: subject_bathrooms, living_area, floor, monthly_cost: subjectMonthly, subject_rent: subjectRent, subject_listing_key, months: months || 6, include_active: !!include_active, source: "cotality_live",
         rates: cleanRates, manual: cleanLines, opinion: cleanOpinion } as unknown as Prisma.InputJsonValue,
       comps: comps as unknown as Prisma.InputJsonValue,
       adjustments: comps.map(c => c.adjustments) as unknown as Prisma.InputJsonValue,
-      estimated_value: valuation.estimated,
-      price_range_low: valuation.low,
-      price_range_high: valuation.high,
+      estimated_value: valuation?.estimated ?? null,
+      price_range_low: valuation?.low ?? null,
+      price_range_high: valuation?.high ?? null,
       notes: notes || null,
     },
   });

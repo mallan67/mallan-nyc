@@ -1193,11 +1193,11 @@ function REBNYComplianceDoctor(options) {
 
     // ─── Test 3: Status Accuracy ───────────────────────────────────────────
     (function test3_Status() {
-        // RESO StandardStatus values — both underscore and camelCase forms accepted
-        var validStatuses = [
-            'ACTIVE', 'PENDING', 'CLOSED', 'COMING_SOON', 'COMINGSOON',
-            'WITHDRAWN', 'EXPIRED', 'CANCELED', 'HOLD', 'INCOMPLETE'
-        ];
+        // Verify the current provider enum used by the actual form. Normalized CRM display
+        // statuses are allowed on rendered data attributes, not substituted into provider criteria.
+        var providerStatuses = (window.COTALITY_SEARCH_CONTRACT && window.COTALITY_SEARCH_CONTRACT.enums.StandardStatus) || [];
+        function statusKey(v) { return String(v || '').trim().replace(/[\s_]+/g, '').toUpperCase().replace(/^CANCELLED$/, 'CANCELED'); }
+        var validStatuses = providerStatuses.map(statusKey);
         var statusElements = document.querySelectorAll('[data-reso-field="StandardStatus"]');
         var invalidCount = 0;
         var totalChecked = 0;
@@ -1207,7 +1207,7 @@ function REBNYComplianceDoctor(options) {
             var val = el.getAttribute('data-reso-value');
             if (!val) return; // Skip elements without data-reso-value (column headers, labels)
             totalChecked++;
-            val = val.trim().toUpperCase();
+            val = statusKey(val);
             if (validStatuses.indexOf(val) === -1) { invalidCount++; invalidValues.push(val); }
         });
         var statusCheckboxes = document.querySelectorAll('input[data-field="StandardStatus"]');
@@ -1215,10 +1215,10 @@ function REBNYComplianceDoctor(options) {
             var rawVal = (cb.getAttribute('data-value') || '');
             var vals = rawVal.split(',');
             vals.forEach(function(v) {
-                v = v.trim().toUpperCase();
+                v = v.trim();
                 if (!v) return;
                 totalChecked++;
-                if (validStatuses.indexOf(v) === -1) { invalidCount++; invalidValues.push(v); }
+                if (providerStatuses.indexOf(v) === -1) { invalidCount++; invalidValues.push(v); }
             });
         });
 

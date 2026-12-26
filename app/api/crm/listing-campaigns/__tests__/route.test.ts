@@ -328,3 +328,26 @@ describe('SL-0004 listing profile — approved #2G copy renders end-to-end', () 
     facts.forEach((f) => expect(htmlSent).toContain(f));
   });
 });
+
+describe('sale and rental listing email variants', () => {
+  it('uses the stored rental side even when the caller requests investor copy', async () => {
+    mockFindUnique.mockResolvedValue({ ...baseRow, listing_id: 'RL-TEST', listing_type: 'rent' });
+    const res = await POST(post({ listing_id: 'RL-TEST', mode: 'preview', campaign_style: 'investor',
+      headline: 'Rental showing information', currentRent: '$4,300', leaseExpiration: 'Do not print this', maintenance: '$1,000' }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.listing).toMatchObject({ listing_type: 'rent', campaign_style: 'rental' });
+    expect(json.html).toContain('Monthly Rent');
+    expect(json.html).toContain('Rental showing information');
+    expect(json.html).toContain('/mo');
+    expect(json.html).not.toMatch(/1031|Cap Rate|investor-calculator|Do not print this|Purchase Structure/);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+  it('supports ordinary sale copy without implying a 1031 or investment opportunity', async () => {
+    const res = await POST(post({ listing_id: 'SL-0004', mode: 'preview', campaign_style: 'sale' }));
+    const json = await res.json();
+    expect(json.listing).toMatchObject({ listing_type: 'sale', campaign_style: 'sale' });
+    expect(json.html).toContain('Property for Sale');
+    expect(json.html).not.toMatch(/1031|Cap Rate|investor-calculator/);
+  });
+});
