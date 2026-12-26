@@ -15,6 +15,7 @@ const {
   decideExitCode,
   evaluateRequiredCheckRequirement,
   evaluateCodexReviewRequirement,
+  applyProductionIdentityProof,
 } = require('../../scripts/release-safety/release-truth-verdict.js');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -72,8 +73,14 @@ describe('release-safety P2 — Release-Truth aggregate (fail-closed)', () => {
 
   const SHA_A = 'a'.repeat(40);
   const SHA_B = 'b'.repeat(40);
+  const approved = {
+    verdict: 'DEPLOY_PASS', exit_code: 0, pr: null, sha: SHA_A,
+    pending: [], blocking_failures: [],
+    dependency_target: { audited_sha: SHA_A, reviewed_sha: SHA_A, pr_number: 711, mode: 'exact-head' },
+  };
   const boundProof = {
     verdict: 'DEPLOY_PROD_PROVEN',
+    dependencies: approved,
     deployed_sha: SHA_A,
     deployment_id: 'dpl_prod1',
     alias_host: 'mallan.nyc',
@@ -99,6 +106,24 @@ describe('release-safety P2 — Release-Truth aggregate (fail-closed)', () => {
       smoke: { ...boundSmoke, passed: false, reason: 'canonical 500' },
     });
     expect(failedSmoke.verdict).toBe('PARTIAL');
+  });
+
+  test('production identity cannot erase failed, pending, missing or stale release dependencies', () => {
+    const identity = { ...boundProof, verdict: 'MATCH' };
+    const failed = applyProductionIdentityProof({ ...approved, verdict: 'DEPLOY_FAIL', exit_code: 1 }, identity);
+    expect(aggregate({ ...cleanStatic, deploy: failed, smoke: boundSmoke }).verdict).toBe('DEPLOY_INVALID');
+    for (const prior of [
+      undefined, { ...approved, verdict: 'DEPLOY_PENDING' }, { ...approved, exit_code: 1 },
+      { ...approved, pending: ['codex-review'] }, { ...approved, blocking_failures: null },
+      { ...approved, sha: SHA_B }, { ...approved, pr: '711' },
+      { ...approved, dependency_target: { ...approved.dependency_target, reviewed_sha: SHA_B } },
+    ]) {
+      const deploy = applyProductionIdentityProof(prior, identity);
+      expect(aggregate({ ...cleanStatic, deploy, smoke: boundSmoke }).verdict).not.toBe('PROD_PROVEN');
+    }
+    expect(aggregate({ ...cleanStatic, deploy: { ...boundProof, dependencies: undefined }, smoke: boundSmoke }).verdict).toBe('UNVERIFIED');
+    expect(aggregate({ ...cleanStatic, deploy: applyProductionIdentityProof(approved, identity), smoke: boundSmoke }).verdict).toBe('PROD_PROVEN');
+    expect(aggregate({ ...cleanStatic, deploy: applyProductionIdentityProof({ ...approved, verdict: 'DEPLOY_PREVIEW' }, identity, true), smoke: boundSmoke }).verdict).toBe('PREVIEW_PROVEN');
   });
 
   test('binding: OLD smoke (different SHA) + new deployment proof can NEVER produce PROD_PROVEN', () => {
@@ -507,11 +532,15 @@ describe('Release Truth — trusted exact-commit Codex review', () => {
     comments?: unknown; head?: string; pr?: boolean; linked?: unknown;
     prCheck?: string; guardrails?: string; vercel?: string; required?: string;
     reviewStatus?: boolean; badRuleset?: boolean;
+    merged?: boolean; treeMatches?: boolean; sourcePreview?: string; auditedCheck?: string; badMerge?: boolean;
   };
   function audit(scenario: Scenario = {}) {
     const repo = 'mallan67/mallan-nyc';
     const now = '2026-12-26T10:00:00Z';
-    const pr = { number: 711, head: { sha: scenario.head || SHA }, base: { repo: { full_name: repo } } };
+    const reviewedSha = scenario.merged ? OTHER_SHA : SHA;
+    const tree = 'c'.repeat(40);
+    const pr = { number: 711, head: { sha: scenario.head || reviewedSha }, base: { ref: 'main', repo: { full_name: repo } },
+      ...(scenario.merged ? { merged: !scenario.badMerge, merged_at: now, merge_commit_sha: SHA } : {}) };
     const run = (name: string, conclusion: string, id: number) => ({
       name, status: 'completed', conclusion, id, app: { id: 15368 },
       started_at: now, completed_at: now, details_url: 'https://example.test/check',
@@ -523,10 +552,16 @@ describe('Release Truth — trusted exact-commit Codex review', () => {
       commands.push(cmd);
       let payload: unknown;
       if (cmd.includes('repo view --json nameWithOwner')) payload = { nameWithOwner: repo };
-      else if (cmd.includes('/check-runs?per_page=100')) payload = { check_runs: [
-        run('pr-check', scenario.prCheck || 'success', 1), run('guardrails', scenario.guardrails || 'success', 2),
-      ] };
-      else if (cmd.includes('/statuses?per_page=100')) payload = statuses;
+      else if (cmd.includes('/check-runs?per_page=100')) payload = { check_runs:
+        scenario.merged && cmd.includes('/commits/' + SHA + '/') ?
+          (scenario.auditedCheck ? [run('pr-check', scenario.auditedCheck, 3)] : []) : [
+            run('pr-check', scenario.prCheck || 'success', 1), run('guardrails', scenario.guardrails || 'success', 2),
+          ] };
+      else if (cmd.includes('/statuses?per_page=100')) payload =
+        scenario.merged && cmd.includes('/commits/' + reviewedSha + '/') ?
+          (scenario.sourcePreview === 'absent' ? [] : [{ context: 'Vercel', state: scenario.sourcePreview || 'success', updated_at: now }]) : statuses;
+      else if (cmd.endsWith('/git/commits/' + SHA)) payload = { sha: SHA, tree: { sha: tree } };
+      else if (cmd.endsWith('/git/commits/' + OTHER_SHA)) payload = { sha: OTHER_SHA, tree: { sha: scenario.treeMatches === false ? 'd'.repeat(40) : tree } };
       else if (cmd.includes('rulesets -f includes_parents=true')) {
         payload = scenario.badRuleset ? {} : [[{ id: 19435006, enforcement: 'active', target: 'branch' }]];
       } else if (cmd.includes('/rulesets/19435006')) payload = {
@@ -539,7 +574,7 @@ describe('Release Truth — trusted exact-commit Codex review', () => {
       };
       else if (cmd.includes('/commits/' + SHA + '/pulls -f per_page=100')) payload = scenario.linked === undefined ? [[pr]] : scenario.linked;
       else if (cmd.endsWith('/pulls/711')) payload = pr;
-      else if (cmd.includes('/issues/711/comments -f per_page=100')) payload = scenario.comments === undefined ? [[receipt()]] : scenario.comments;
+      else if (cmd.includes('/issues/711/comments -f per_page=100')) payload = scenario.comments === undefined ? [[receipt({ ...clean, commit_sha: reviewedSha })]] : scenario.comments;
       else throw new Error('Unexpected fixture command: ' + cmd);
       if (payload === null) throw new Error('fixture service unavailable');
       return JSON.stringify(payload);
@@ -614,6 +649,67 @@ describe('Release Truth — trusted exact-commit Codex review', () => {
     const { result } = audit({ badRuleset: true });
     expect(result.verdict).toBe('DEPLOY_PENDING');
     expect(result.evaluation.pending).toContain('main-ruleset-required-check-discovery');
+  });
+
+  test('merged-main SHA alone may bind only its exact identical reviewed Git tree', () => {
+    const { result, exitCode } = audit({ pr: false, merged: true });
+    expect(exitCode).toBe(0);
+    expect(result.verdict).toBe('DEPLOY_PASS');
+    expect(result.evaluation.dependency_target).toEqual({ audited_sha: SHA, reviewed_sha: OTHER_SHA, pr_number: 711, mode: 'merged-identical-tree', tree_sha: 'c'.repeat(40) });
+    for (const scenario of [
+      { treeMatches: false }, { badMerge: true },
+      { sourcePreview: 'absent' }, { comments: [[receipt()]] },
+    ]) {
+      expect(audit({ pr: false, merged: true, ...scenario }).result.verdict).toBe('DEPLOY_PENDING');
+    }
+    expect(audit({ pr: true, merged: true }).result.verdict).toBe('DEPLOY_PENDING');
+    expect(audit({ pr: false, merged: true, sourcePreview: 'failure' }).result.verdict).toBe('DEPLOY_FAIL');
+    expect(audit({ pr: false, merged: true, auditedCheck: 'failure' }).result.verdict).toBe('DEPLOY_FAIL');
+  });
+
+  test('actual aggregator preserves dependency results when production and smoke identities match', () => {
+    const script = fs.readFileSync(path.join(ROOT, 'scripts/release-truth-check.js'), 'utf8').replace(/^#![^\n]*\n/, '');
+    const identity = { verdict: 'MATCH', deployed_sha: SHA, deployment_id: 'dpl_actual', alias_host: 'mallan.nyc' };
+    const smoke = {
+      passed: true, expected_sha: SHA, deployment_id: 'dpl_actual', base_url: 'https://mallan.nyc',
+      observed_at: '2026-12-26T10:00:00Z',
+      probes: ['discovery', 'canonical-detail', 'id-alias', 'similar-api'].map(name => ({ name, ok: true })),
+    };
+    for (const { scenario, verdict, code } of [
+      { scenario: { pr: false, merged: true }, verdict: 'PROD_PROVEN', code: 0 },
+      { scenario: { pr: false, merged: true, comments: [[receipt({ ...clean, commit_sha: OTHER_SHA, has_any_findings: true })]] }, verdict: 'DEPLOY_INVALID', code: 1 },
+      { scenario: { pr: false, merged: true, comments: [[]] }, verdict: 'UNVERIFIED', code: 4 },
+      { scenario: { pr: false, merged: true, treeMatches: false }, verdict: 'UNVERIFIED', code: 4 },
+      { scenario: { pr: false, merged: true, prCheck: 'failure' }, verdict: 'DEPLOY_INVALID', code: 1 },
+    ]) {
+      const validated = audit(scenario);
+      const stdout: string[] = [];
+      let exitCode: number | undefined;
+      const stopped = {};
+      const mockRequire = (name: string) => {
+        if (name === 'fs') return { readFileSync: (file: string) => JSON.stringify(file === 'proof.json' ? identity : smoke) };
+        if (name === 'path') return path;
+        if (name === './release-safety/release-truth-verdict.js') return { aggregate, decideExitCode, applyProductionIdentityProof };
+        if (name === 'child_process') return {
+          spawnSync: (_: string, args: string[]) => {
+            if (!args[0].endsWith('validate-release-status.js')) throw new Error('unexpected child process');
+            return { status: validated.exitCode, stdout: JSON.stringify(validated.result), stderr: '' };
+          },
+        };
+        throw new Error('unexpected require ' + name);
+      };
+      const mockProcess = {
+        argv: ['node', 'release-truth-check.js', '--sha', SHA, '--skip', 'ucba,workflows,migration,claim,live-site', '--deploy-proof', 'proof.json', '--smoke-evidence', 'smoke.json', '--require-deploy-proof', '--json'],
+        exit: (n: number) => { exitCode = n; throw stopped; },
+      };
+      try {
+        new Function('require', 'process', 'console', '__dirname', script)(mockRequire, mockProcess, { log: (line: string) => stdout.push(line) }, path.join(ROOT, 'scripts'));
+      } catch (error) {
+        if (error !== stopped) throw error;
+      }
+      expect(JSON.parse(stdout[0]).verdict).toBe(verdict);
+      expect(exitCode).toBe(code);
+    }
   });
 
   test('SHA-only audit needs an unambiguous exact-head associated PR and never substitutes another commit', () => {

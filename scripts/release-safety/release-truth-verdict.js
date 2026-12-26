@@ -248,6 +248,59 @@ function evaluateCodexReviewRequirement(expectedSha, comments, unavailableReason
   };
 }
 
+/** Validate the exact source-to-deployment binding returned by the release
+ * validator. A production merge may differ in commit identity only if GitHub
+ * verified that its tree is identical to the reviewed PR head's tree.
+ */
+function approvedReleaseDependencies(dependencies, deployedSha) {
+  const target = dependencies?.dependency_target;
+  if (dependencies?.verdict !== 'DEPLOY_PASS' || dependencies.exit_code !== 0 ||
+      dependencies.pr != null || !Array.isArray(dependencies.pending) || dependencies.pending.length !== 0 ||
+      !Array.isArray(dependencies.blocking_failures) || dependencies.blocking_failures.length !== 0 || typeof deployedSha !== 'string' || !FULL_COMMIT_SHA.test(deployedSha) ||
+      typeof dependencies.sha !== 'string' || dependencies.sha.toLowerCase() !== deployedSha.toLowerCase() ||
+      typeof target?.audited_sha !== 'string' || target.audited_sha.toLowerCase() !== deployedSha.toLowerCase() ||
+      typeof target.reviewed_sha !== 'string' || !FULL_COMMIT_SHA.test(target.reviewed_sha) ||
+      !Number.isSafeInteger(target.pr_number) || target.pr_number <= 0) return false;
+  if (target.mode === 'exact-head') return target.reviewed_sha.toLowerCase() === deployedSha.toLowerCase();
+  return target.mode === 'merged-identical-tree' &&
+    target.reviewed_sha.toLowerCase() !== deployedSha.toLowerCase() &&
+    typeof target.tree_sha === 'string' && FULL_COMMIT_SHA.test(target.tree_sha);
+}
+
+/** The production-alias proof adds runtime evidence; it never replaces failed
+ * or missing required-check/review approval. Preserve original dependency
+ * diagnostics even when identity and smoke are successful.
+ */
+function applyProductionIdentityProof(dependencies, proof, prTarget = false) {
+  const prior = dependencies || { verdict: 'DEPLOY_UNKNOWN', exit_code: 1 };
+  if (prior.verdict === 'DEPLOY_FAIL') return prior;
+  if (prTarget) return prior; // a PR can never become a production proof
+  if (!proof || proof.verdict !== 'MATCH') {
+    return {
+      ...prior, verdict: 'DEPLOY_UNKNOWN', exit_code: 1,
+      note: proof ? 'alias verifier verdict ' + proof.verdict + ': ' + (proof.reason || '') : 'production alias proof unreadable',
+    };
+  }
+  if (!approvedReleaseDependencies(prior, proof.deployed_sha)) {
+    return {
+      ...prior,
+      verdict: prior.verdict === 'DEPLOY_PENDING' ? 'DEPLOY_PENDING' : 'DEPLOY_UNKNOWN',
+      note: 'production identity matched but required checks/review of the exact deployed or identical reviewed tree are not proven',
+    };
+  }
+  return {
+    verdict: 'DEPLOY_PROD_PROVEN',
+    exit_code: 0,
+    source: 'verify-deployment-sha (production alias)',
+    dependencies: prior,
+    deployed_sha: proof.deployed_sha,
+    deployment_id: proof.deployment_id || null,
+    alias_host: proof.alias_host || null,
+    aliases: proof.aliases || [],
+    observed_at: proof.observed_at || null,
+  };
+}
+
 /** Aggregate validator layers into a single verdict. Pure function. */
 function aggregate(layers) {
   const reasons = [];
@@ -258,7 +311,7 @@ function aggregate(layers) {
   }
 
   // DEPLOY_INVALID — merge or PR with failed deploy
-  if (layers.deploy?.verdict === 'DEPLOY_FAIL') {
+  if (layers.deploy?.verdict === 'DEPLOY_FAIL' || layers.deploy?.dependencies?.verdict === 'DEPLOY_FAIL') {
     return { verdict: 'DEPLOY_INVALID', reasons: ['deploy validator reports DEPLOY_FAIL'] };
   }
 
@@ -300,6 +353,9 @@ function aggregate(layers) {
   // DEPLOYMENT. Nothing else reaches PROD_PROVEN — green CI checks, preview
   // deployments, and smoke evidence from a different deployment never do.
   if (layers.deploy?.verdict === 'DEPLOY_PROD_PROVEN') {
+    if (!approvedReleaseDependencies(layers.deploy.dependencies, layers.deploy.deployed_sha)) {
+      return { verdict: 'UNVERIFIED', reasons: ['production identity present but exact reviewed release dependencies are not proven — fail-closed'] };
+    }
     if (layers.smoke?.passed !== true) {
       return {
         verdict: 'UNVERIFIED',
@@ -316,7 +372,7 @@ function aggregate(layers) {
     return {
       verdict: 'PROD_PROVEN',
       reasons: [
-        `production alias serves the expected SHA (deployment ${layers.deploy.deployment_id}) + listing smoke bound to that exact deployment passed`,
+        `reviewed release dependencies approved + production alias serves the expected SHA (deployment ${layers.deploy.deployment_id}) + listing smoke bound to that exact deployment passed`,
       ],
     };
   }
@@ -392,4 +448,4 @@ function decideExitCode(verdict, { strict = false, requireDeployProof = false } 
   }
 }
 
-module.exports = { aggregate, decideExitCode, smokeIdentityMismatches, evaluateRequiredCheckRequirement, evaluateCodexReviewRequirement };
+module.exports = { aggregate, decideExitCode, smokeIdentityMismatches, evaluateRequiredCheckRequirement, evaluateCodexReviewRequirement, applyProductionIdentityProof };

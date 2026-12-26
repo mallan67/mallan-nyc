@@ -422,17 +422,17 @@ jobs:
 
       - name: Enforce production gate
         # Runs LAST so the aggregator verdict, commit status, and summary are
-        # always published first. Fails the run when phase-1 identity did not
-        # MATCH, OR the phase-2 post-smoke reconfirm rejected (alias identity
-        # changed during the smoke window). Either way the proofs were discarded
-        # and the status is pending/failure — this makes the RUN fail-closed too,
-        # so a slow/missing/switched deploy is visible and retriable.
+        # always published first. The actual production run requires both the
+        # approved exact release dependencies and the two-phase identity/smoke
+        # proof. A failed, missing or unverified review/check/proof cannot leave
+        # the run green just because the alias serves the commit.
         # Event-gated so PR / non-main events never reach the fail branch (they
         # skip the production-proof steps entirely and stay advisory/pending).
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') &&
           ((steps.verify.outputs.rc != '' && steps.verify.outputs.rc != '0') ||
-           (steps.reconfirm.outputs.reconfirm_rc != '' && steps.reconfirm.outputs.reconfirm_rc != '0'))
+           (steps.reconfirm.outputs.reconfirm_rc != '' && steps.reconfirm.outputs.reconfirm_rc != '0') ||
+           steps.aggregator.outputs.verdict != 'PROD_PROVEN')
         run: |
-          echo "Production identity gate FAILED (phase-1 rc='${{ steps.verify.outputs.rc }}', phase-2 reconfirm rc='${{ steps.reconfirm.outputs.reconfirm_rc }}') — failing the run"
+          echo "Production release gate FAILED (verdict='${{ steps.aggregator.outputs.verdict }}', phase-1 rc='${{ steps.verify.outputs.rc }}', phase-2 reconfirm rc='${{ steps.reconfirm.outputs.reconfirm_rc }}') — failing the run"
           exit 1

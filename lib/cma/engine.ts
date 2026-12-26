@@ -11,7 +11,7 @@
  */
 import { fetchFromTrestle } from "@/lib/idx/fetch";
 import { getLiveGeography, type GeoInventory } from "@/lib/idx/geography";
-import { buildCrmIdxQuery, CRM_BATH_COMPONENT_FIELDS, escapeOData, searchSides, SEARCH_CONTRACT, type SearchSide } from "@/lib/search/crm-idx-filter";
+import { buildCrmIdxQuery, crmFractionalBathrooms, CRM_BATH_COMPONENT_FIELDS, escapeOData, searchSides, SEARCH_CONTRACT, type SearchSide } from "@/lib/search/crm-idx-filter";
 import { mapTrestleToCrmListing } from "@/lib/search/crm-idx-mapper";
 
 export interface CmaInput {
@@ -161,6 +161,21 @@ export const CMA_SELECT_FIELDS = [
   "ListAgentFullName", "ListOfficeName", "ListOfficeMlsId", "BuyerOfficeMlsId", "BuyerFinancing",
 ];
 
+/** An entered/displayed room count is not necessarily a fractional bath total.
+ * Preserve the entry in the report, but price it only with exact live proof.
+ */
+export interface SubjectBathroomEvidence {
+  fractional: number | null;
+  provider_value: number | null;
+  source: "cotality_live" | "unverified";
+  reason: "verified" | "no_subject_key" | "not_returned" | "components_unknown" | "input_missing" | "input_differs";
+}
+
+export interface CmaCompsResult {
+  comps: CompResult[];
+  subject_bathrooms: SubjectBathroomEvidence;
+}
+
 const quoteKey = (k: string) => `'${escapeOData(String(k))}'`;
 
 /**
@@ -168,7 +183,7 @@ const quoteKey = (k: string) => `'${escapeOData(String(k))}'`;
  * Sign convention: an adjustment moves the comparable's price toward what it would have fetched as
  * the subject (a smaller comp is adjusted up; a comp with higher monthlies is adjusted up).
  */
-export function compFromListing(subject: CmaInput, listing: Record<string, unknown>, rates?: CmaRates | null, manual?: ManualAdjustment[] | null): CompResult {
+export function compFromListing(subject: CmaInput, listing: Record<string, unknown>, rates?: CmaRates | null, manual?: ManualAdjustment[] | null, verifiedSubjectBaths: number | null = null): CompResult {
   const R = resolveRates(rates ?? subject.rates);
   const status = String(listing.status || "");
   const closePrice = typeof listing.closePrice === "number" && listing.closePrice > 0 ? listing.closePrice : null;
@@ -192,11 +207,11 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
       adjusted += adj;
     }
   }
-  if (R.bathroom > 0 && subject.bathrooms != null && baths != null) {
-    const diff = subject.bathrooms - baths;
+  if (R.bathroom > 0 && verifiedSubjectBaths != null && baths != null) {
+    const diff = verifiedSubjectBaths - baths;
     if (diff !== 0) {
       const adj = diff * R.bathroom * basePrice;
-      adjustments.push({ field: "bathrooms", subject_value: subject.bathrooms, comp_value: baths, adjustment_pct: diff * R.bathroom * 100, adjustment_usd: Math.round(adj) });
+      adjustments.push({ field: "bathrooms", subject_value: verifiedSubjectBaths, comp_value: baths, adjustment_pct: diff * R.bathroom * 100, adjustment_usd: Math.round(adj) });
       adjusted += adj;
     }
   }
@@ -238,7 +253,7 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
 
   let similarity = 50;
   if (beds != null && beds === subject.bedrooms) similarity += 15;
-  if (baths != null && baths === subject.bathrooms) similarity += 10;
+  if (baths != null && verifiedSubjectBaths != null && baths === verifiedSubjectBaths) similarity += 10;
   if (status === "CLOSED") similarity += 10; // a closed deal is the better comparable
   if (subject.living_area && sqft) {
     const areaDiff = Math.abs(subject.living_area - sqft) / subject.living_area;
@@ -317,10 +332,16 @@ export function compSearchParams(subject: CmaInput, withOwnership: boolean): URL
  * Find comparables for a subject on live Cotality: the agent's exact picks when given, otherwise
  * closed (and optionally on-market) listings in the subject's neighborhood and side.
  */
-export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompResult[]> {
+export async function findComps(subject: CmaInput, maxComps = 10): Promise<CmaCompsResult> {
   const side = cmaSearchSide(subject.listing_type);
   const requestedKeys = [...new Set((subject.comp_listing_keys || []).slice(0, 200).map(String).filter(Boolean))];
   const picked = requestedKeys.length > 0;
+  const subjectKey = subject.subject_listing_key ? String(subject.subject_listing_key) : null;
+  // When possible, verify the subject in the SAME exact-key query. The subject
+  // is evidence, not a comparable, and cannot increase the 200-key limit.
+  const subjectInPicked = picked && subjectKey != null && (requestedKeys.includes(subjectKey) || requestedKeys.length < 200);
+  const queryKeys = subjectInPicked ? [...new Set([...requestedKeys, subjectKey!])] : requestedKeys;
+  const sideFilter = buildCrmIdxQuery(new URLSearchParams({ type: side, status: "*" })).filter;
   let geo: GeoInventory | null = null;
   if (!picked) {
     try { geo = await getLiveGeography(); } catch (err) { console.warn("[cma] live geography unavailable:", (err as Error).message); }
@@ -331,9 +352,8 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompR
   if (picked) {
     // Exact agent-picked identity still goes through the same PropertyType
     // restriction as automatic CRM search. Price units must never be mixed.
-    const sideQuery = buildCrmIdxQuery(new URLSearchParams({ type: side, status: "*" }));
-    const keys = requestedKeys.map(quoteKey).join(",");
-    filter = `${sideQuery.filter} and ListingKey in (${keys})`;
+    const keys = queryKeys.map(quoteKey).join(",");
+    filter = `${sideFilter} and ListingKey in (${keys})`;
     orderby = "ListingKey asc";
   } else {
     // Built through the Agent Search mapping layer; an ownership value Cotality does not carry is dropped, never guessed.
@@ -348,13 +368,21 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompR
   // A CMA save is one request the agent waits for: give a slow Cotality answer 30 s (the 10 s
   // default aborted a 41-comp lookup once in testing) and say what happened when it still times out.
   let result;
+  let separateSubject;
   try {
-    result = await fetchFromTrestle({ filter, select: CMA_SELECT_FIELDS, top: Math.min(200, Math.max(maxComps * 3, 30)), maxTotal: 200, orderby, timeoutMs: 30_000 });
+    // Automatic criteria may exclude the subject (active, outside the date
+    // window, etc.). Retrieve its exact identity concurrently, without widening
+    // the comp criteria. Ask only for the canonical bath component fields.
+    [result, separateSubject] = await Promise.all([
+      fetchFromTrestle({ filter, select: CMA_SELECT_FIELDS, top: Math.min(200, Math.max(maxComps * 3, 30)), maxTotal: 200, orderby, timeoutMs: 30_000 }),
+      subjectKey && !subjectInPicked
+        ? fetchFromTrestle({ filter: `${sideFilter} and ListingKey in (${quoteKey(subjectKey)})`, select: ["ListingKey", "PropertyType", ...CRM_BATH_COMPONENT_FIELDS], top: 2, maxTotal: 2, timeoutMs: 30_000 })
+        : Promise.resolve(null),
+    ]);
   } catch (err) {
     const msg = String((err as Error)?.message || err);
     throw new Error(/abort/i.test(msg) ? "Cotality did not answer the comparable lookup within 30 seconds — try again" : msg);
   }
-  const subjectKey = subject.subject_listing_key ? String(subject.subject_listing_key) : null;
   const expectedType = SEARCH_CONTRACT.types[side];
   if (result.records.some((r) => r.PropertyType !== expectedType)) {
     throw new Error("Cotality returned comparables outside the requested sale/rental type");
@@ -363,7 +391,7 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompR
   // listing. Do not silently price a different set than the agent chose.
   if (picked) {
     const found = new Set(result.records.map((r) => String(r.ListingKey)));
-    const requested = new Set(requestedKeys);
+    const requested = new Set(queryKeys);
     if ([...found].some((key) => !requested.has(key))) {
       throw new Error("Cotality returned a comparable outside the selected listing identities");
     }
@@ -371,12 +399,30 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CompR
       throw new Error(`One or more selected comparables are unavailable on the ${side} side. Select only available comparables for this CMA type.`);
     }
   }
+  const subjectRows = separateSubject?.records ?? (subjectKey ? result.records.filter((r) => String(r.ListingKey) === subjectKey) : []);
+  if (subjectRows.length > 1 || subjectRows.some((r) => String(r.ListingKey) !== subjectKey || r.PropertyType !== expectedType)) {
+    throw new Error("Cotality returned an ambiguous subject identity or a subject outside the requested sale/rental type");
+  }
+  const providerValue = subjectRows.length === 1 ? crmFractionalBathrooms(subjectRows[0]) : null;
+  const evidence: SubjectBathroomEvidence = {
+    fractional: null,
+    provider_value: providerValue,
+    source: "unverified",
+    reason: !subjectKey ? "no_subject_key" : !subjectRows.length ? "not_returned" : providerValue == null ? "components_unknown"
+      : typeof subject.bathrooms !== "number" || !Number.isFinite(subject.bathrooms) ? "input_missing" : "input_differs",
+  };
+  if (providerValue != null && providerValue === subject.bathrooms) {
+    evidence.fractional = providerValue;
+    evidence.source = "cotality_live";
+    evidence.reason = "verified";
+  }
+
   const comps = result.records
     .filter((r) => !subjectKey || String(r.ListingKey) !== subjectKey)
-    .map((r, i) => compFromListing(subject, mapTrestleToCrmListing(r, i), subject.rates, subject.manual ? subject.manual[String(r.ListingKey)] : undefined));
+    .map((r, i) => compFromListing(subject, mapTrestleToCrmListing(r, i), subject.rates, subject.manual ? subject.manual[String(r.ListingKey)] : undefined, evidence.fractional));
 
-  if (picked) return comps; // the agent's own set
-  return comps.sort((a, b) => b.similarity_score - a.similarity_score).slice(0, maxComps);
+  // Keep the agent's exact comp set; automatic searches rank as before.
+  return { comps: picked ? comps : comps.sort((a, b) => b.similarity_score - a.similarity_score).slice(0, maxComps), subject_bathrooms: evidence };
 }
 
 /** Estimate value from comps (weighted average of adjusted prices). */

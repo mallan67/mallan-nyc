@@ -223,3 +223,51 @@ describe('auth login full flow', () => {
     expect(setCookie).toMatch(/session_token=session-token-abc/);
   });
 });
+
+describe('established professional sessions follow current account authorization', () => {
+  const actual = jest.requireActual<typeof import('@/lib/auth/session')>('@/lib/auth/session');
+  const sessions = (prismaMock as { session: { findUnique: jest.Mock; delete: jest.Mock; update: jest.Mock } }).session;
+  const agents = (prismaMock as { agent: { findUnique: jest.Mock } }).agent;
+  const token = 'existing-session-test';
+  const record = () => ({ id: 'session-id', user_type: 'agent', user_id: 1n, role: 'BROKER', expires_at: new Date(Date.now() + 600_000) });
+  beforeEach(() => {
+    sessions.findUnique = jest.fn(async () => record());
+    sessions.delete = jest.fn(async () => ({}));
+    sessions.update = jest.fn(async () => ({}));
+    agents.findUnique = jest.fn(async () => ACTIVE_BROKER);
+  });
+
+  it.each([
+    { name: 'suspended', row: { ...ACTIVE_BROKER, status: 'suspended' } },
+    { name: 'inactive', row: { ...ACTIVE_BROKER, status: 'inactive' } },
+    { name: 'deleted', row: null },
+    { name: 'downgraded', row: { ...ACTIVE_BROKER, role: 'AGENT' } },
+  ])('denies and retires a $name professional token before extending it', async ({ row }) => {
+    agents.findUnique.mockResolvedValueOnce(row);
+    expect(await actual.validateSession(token)).toBeNull();
+    expect(agents.findUnique).toHaveBeenCalledWith({ where: { id: 1n }, select: { status: true, role: true } });
+    expect(sessions.delete).toHaveBeenCalledWith({ where: { token } });
+    expect(sessions.update).not.toHaveBeenCalled();
+  });
+
+  it('allows current active role and refreshes normally', async () => {
+    expect(await actual.validateSession(token)).toEqual({ userId: 1n, userType: 'agent', role: 'BROKER', sessionId: 'session-id' });
+    expect(sessions.update).toHaveBeenCalledWith({ where: { token }, data: { expires_at: expect.any(Date) } });
+    expect(sessions.delete).not.toHaveBeenCalled();
+  });
+
+  it('denies the old suspended token at the real CRM search boundary', async () => {
+    agents.findUnique.mockResolvedValueOnce({ ...ACTIVE_BROKER, status: 'suspended' });
+    (validateSession as jest.Mock).mockImplementationOnce(actual.validateSession);
+    const result = await requireAgentOrBroker(new NextRequest('http://localhost/api/idx/search', { headers: { cookie: 'session_token=' + token } }));
+    expect(result).toBeInstanceOf(NextResponse);
+    expect((result as NextResponse).status).toBe(401);
+    expect(sessions.update).not.toHaveBeenCalled();
+  });
+
+  it('preserves lead authorization without an agent lookup', async () => {
+    sessions.findUnique.mockResolvedValueOnce({ ...record(), user_type: 'lead', user_id: 99n, role: 'buyer' });
+    expect(await actual.validateSession(token)).toMatchObject({ userType: 'lead', userId: 99n, role: 'buyer' });
+    expect(agents.findUnique).not.toHaveBeenCalled();
+  });
+});
