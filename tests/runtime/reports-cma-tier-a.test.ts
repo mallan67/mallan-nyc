@@ -231,6 +231,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
           listing_type: 'sale',
           property_type: 'Condo',
           bedrooms: 2,
+          bathrooms: 2,
         },
       }),
     );
