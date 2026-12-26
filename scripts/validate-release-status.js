@@ -13,9 +13,10 @@
  *   - The Vercel commit-status must itself be success — "Vercel Preview
  *     Comments" success is PREVIEW evidence only and is never accepted as
  *     deployment proof (the pre-P2 acceptance is removed).
- *   - Required check runs (pr-check, guardrails, claude-review) must ALL be
- *     present, completed, and successful. A check that has not appeared yet
- *     counts as PENDING, never as pass.
+ *   - Required checks (pr-check, guardrails, and every active main ruleset
+ *     requirement) must be present, completed and successful. Independent review
+ *     requires the existing Codex bot's completed clean exact-commit receipt.
+ *     A missing, stale or incomplete check/review is PENDING, never pass.
  *   - A PR target caps at DEPLOY_PREVIEW (its Vercel deployment is a
  *     preview). DEPLOY_PASS on a push/sha target means checks-complete —
  *     it is still NOT production-alias proof; that upgrade only comes from
@@ -30,7 +31,7 @@
  */
 
 const { execSync } = require('child_process');
-const { evaluateRequiredCheckRequirement } = require('./release-safety/release-truth-verdict.js');
+const { evaluateRequiredCheckRequirement, evaluateCodexReviewRequirement } = require('./release-safety/release-truth-verdict.js');
 
 // ─── CLI ─────────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
@@ -43,6 +44,10 @@ const has = (name) => args.includes(name);
 const sha = argFlag('--sha');
 const prNum = argFlag('--pr');
 const jsonOutput = has('--json');
+if (prNum !== null && !/^[1-9]\d*$/.test(prNum)) {
+  console.error('Invalid PR number');
+  process.exit(1);
+}
 // P2: --strict-vercel is deprecated — strict is now the only behavior
 // (Preview Comments success is never deployment proof). Parsed for
 // backward compatibility only.
@@ -73,15 +78,17 @@ function git(cmd) {
 
 function resolveSha() {
   if (sha) {
-    if (sha === 'HEAD' || sha.length < 7) {
-      const resolved = git(`rev-parse ${sha}`);
-      if (!resolved) {
-        console.error(`Could not resolve SHA: ${sha}`);
-        process.exit(1);
-      }
-      return resolved;
+    if (/^[a-f0-9]{40}$/i.test(sha)) return sha.toLowerCase();
+    if (sha !== 'HEAD' && !/^[a-f0-9]{4,39}$/i.test(sha)) {
+      console.error('Expected a commit SHA or HEAD');
+      process.exit(1);
     }
-    return sha;
+    const resolved = git(`rev-parse --verify "${sha}^{commit}"`);
+    if (!resolved || !/^[a-f0-9]{40}$/i.test(resolved)) {
+      console.error(`Could not resolve SHA: ${sha}`);
+      process.exit(1);
+    }
+    return resolved.toLowerCase();
   }
   // Resolve PR head SHA — fetch raw JSON, parse in JS (avoids cross-platform jq quoting)
   const out = gh(`pr view ${prNum} --json headRefOid`);
@@ -90,7 +97,9 @@ function resolveSha() {
     process.exit(1);
   }
   try {
-    return JSON.parse(out).headRefOid;
+    const head = JSON.parse(out).headRefOid;
+    if (typeof head !== 'string' || !/^[a-f0-9]{40}$/i.test(head)) throw new Error('invalid PR head SHA');
+    return head.toLowerCase();
   } catch {
     console.error(`Could not parse PR JSON for ${prNum}`);
     process.exit(1);
@@ -111,7 +120,7 @@ function resolveRepo() {
 const resolvedSha = resolveSha();
 const repo = resolveRepo();
 
-if (!repo) {
+if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
   console.error('Could not resolve repository (gh repo view failed)');
   process.exit(1);
 }
@@ -467,7 +476,6 @@ const requiredSpecs = new Map();
 for (const spec of [
   { context: 'pr-check', integration_id: null },
   { context: 'guardrails', integration_id: null },
-  { context: 'claude-review', integration_id: null },
   ...rulesetDiscovery.checks,
 ]) {
   const key = spec.context + '\u0000' + String(spec.integration_id ?? 'any');
@@ -487,6 +495,60 @@ for (const requirement of requiredSpecs.values()) {
   } else if (result.pending) {
     evaluation.evaluation.pending.push(requirement.context);
   }
+}
+
+/**
+ * Read only GitHub's existing review-summary issue comments. A SHA-only audit
+ * can use an unambiguous associated PR only when that PR's HEAD is the exact
+ * audited SHA. Never infer a review for a merge commit or a superseded head.
+ * Ruleset-required contexts are still discovered and checked independently.
+ */
+function readCodexReviewRequirement() {
+  const unavailable = (reason) => evaluateCodexReviewRequirement(resolvedSha, null, reason);
+  const parsePages = (raw) => {
+    if (!raw) return null;
+    try {
+      const pages = JSON.parse(raw);
+      return Array.isArray(pages) && pages.length > 0 && pages.every(Array.isArray) &&
+        pages.flat().every((item) => item && typeof item === 'object' && !Array.isArray(item))
+        ? pages.flat() : null;
+    } catch { return null; }
+  };
+  if (!/^[a-f0-9]{40}$/i.test(resolvedSha)) return unavailable('full commit SHA required for Codex review proof');
+  let number = prNum;
+  if (!number) {
+    const linked = parsePages(gh('api --paginate --slurp --method GET repos/' + repo + '/commits/' +
+      resolvedSha + '/pulls -f per_page=100'));
+    if (!linked) return unavailable('associated PR discovery unavailable');
+    const exact = linked.filter((p) => typeof p?.base?.repo?.full_name === 'string' &&
+      p.base.repo.full_name.toLowerCase() === repo.toLowerCase() &&
+      typeof p?.head?.sha === 'string' && p.head.sha.toLowerCase() === resolvedSha.toLowerCase() &&
+      Number.isSafeInteger(p.number) && p.number > 0);
+    if (exact.length !== 1) return unavailable('no unambiguous PR HEAD matching the audited SHA');
+    number = String(exact[0].number);
+  }
+  if (!/^[1-9]\d*$/.test(String(number))) return unavailable('invalid review PR number');
+  let pr;
+  try { pr = JSON.parse(gh('api repos/' + repo + '/pulls/' + number) || 'null'); }
+  catch { return unavailable('review PR metadata unavailable'); }
+  if (!pr || String(pr.number) !== String(number) || typeof pr.base?.repo?.full_name !== 'string' ||
+      pr.base.repo.full_name.toLowerCase() !== repo.toLowerCase()) return unavailable('review PR identity unavailable');
+  if (typeof pr.head?.sha !== 'string' || pr.head.sha.toLowerCase() !== resolvedSha.toLowerCase()) {
+    return unavailable('PR head no longer matches the audited SHA');
+  }
+  const comments = parsePages(gh('api --paginate --slurp --method GET repos/' + repo +
+    '/issues/' + number + '/comments -f per_page=100'));
+  return evaluateCodexReviewRequirement(resolvedSha, comments, 'Codex review comments unavailable');
+}
+
+const codexReview = readCodexReviewRequirement();
+evaluation.evaluation.required_checks.push(codexReview.record);
+if (codexReview.failure) {
+  evaluation.evaluation.blocking_failures.push({
+    name: 'codex-review', detail: codexReview.failure.detail, url: codexReview.failure.url,
+  });
+} else if (codexReview.pending) {
+  evaluation.evaluation.pending.push('codex-review');
 }
 
 // 3. Final verdict

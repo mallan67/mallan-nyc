@@ -75,11 +75,15 @@ describe('Release Truth: the PR dependency wait outlasts the check it waits for'
 });
 
 describe('Release Truth: the longer wait keeps failing when it should', () => {
-  test('a required check that fails ends the wait at once: the validator exits 1 on DEPLOY_FAIL and the step runs under set -e', () => {
+  test('a required check that fails ends the wait at once and preserves the nonzero validator verdict', () => {
     const step = waitStep();
     expect(step).toContain('set -euo pipefail');
     expect(step).toMatch(/DEPLOY_PREVIEW\|DEPLOY_FAIL\) break/);
     expect(validator).toMatch(/DEPLOY_FAIL:\s*1\b/);
+    expect(step).toMatch(/\|\| rc=\$\?/);
+    expect(step).toContain('DEPLOY_FAIL:1');
+    expect(step).toContain('fail_dependency DEPLOY_INVALID "$detail"');
+    expect(step).toContain('release-truth-reasons.txt');
   });
 
   test('an unknown verdict from the validator fails the step instead of being waited on', () => {
@@ -163,5 +167,29 @@ describe('Release Truth: the wait audits the commit of its own run', () => {
 
   test('--sha with --pr keeps the preview cap, so a pull request can still never reach DEPLOY_PASS', () => {
     expect(validator).toContain("verdict = prNum ? 'DEPLOY_PREVIEW' : 'DEPLOY_PASS'");
+  });
+});
+
+describe('Release Truth: dependency diagnostics and cost control', () => {
+  test('a timeout publishes its exact-head failure once and cannot be overwritten by an empty aggregator verdict', () => {
+    const step = waitStep();
+    expect(step).toContain('verdict=DEPENDENCY_WAIT_EXPIRED');
+    expect(step).toContain('status_posted=true');
+    expect(workflow).toContain("steps.dependencies.outputs.status_posted != 'true'");
+    expect(workflow).toContain('steps.aggregator.outputs.verdict || steps.dependencies.outputs.verdict');
+    expect(workflow).toContain('DEPLOY_INVALID|DEPENDENCY_WAIT_EXPIRED|REGRESSION|CLAIM_OVERSTATED) state="failure"');
+  });
+
+  test('only same-PR runs share cancellation; production/manual audits are independent', () => {
+    expect(workflow).toContain("format('release-truth-pr-{0}', github.event.pull_request.number)");
+    expect(workflow).toContain("format('release-truth-run-{0}', github.run_id)");
+    expect(workflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
+  });
+
+  test('the existing GitHub token can read review receipts and checks without extra provider secrets', () => {
+    expect(workflow).toContain('issues: read');
+    expect(workflow).toContain('checks: read');
+    expect(workflow).not.toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(workflow).not.toContain('OPENAI_API_KEY');
   });
 });

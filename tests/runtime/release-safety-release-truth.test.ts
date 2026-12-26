@@ -14,6 +14,7 @@ const {
   aggregate,
   decideExitCode,
   evaluateRequiredCheckRequirement,
+  evaluateCodexReviewRequirement,
 } = require('../../scripts/release-safety/release-truth-verdict.js');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -408,5 +409,225 @@ describe('release-safety P2 — CLI wiring pins (static)', () => {
   test('the old inline pending/unknown => CODE_VALID branch is gone', () => {
     expect(script).not.toContain("deploy pending' — code is sound");
     expect(script).not.toContain('code is sound but deploy not proven');
+  });
+});
+
+describe('Release Truth — trusted exact-commit Codex review', () => {
+  const SHA = 'a'.repeat(40);
+  const OTHER_SHA = 'b'.repeat(40);
+  // Shape verified against real Mallan reviews #701 (clean), #702/#704 (findings).
+  const bot = { id: 199175422, login: 'chatgpt-codex-connector[bot]', type: 'Bot' };
+  const clean = {
+    commit_sha: SHA, status: 'completed', has_any_findings: false, has_unresolved_findings: false,
+  };
+  const state = (review: Record<string, unknown>, security: Record<string, unknown> = {
+    commit_sha: null, status: null, has_any_findings: null, has_unresolved_findings: null,
+  }) => ({ code_review: review, security_review: security });
+  const receipt = (review: Record<string, unknown> = clean, options = {}) => ({
+    id: 10, user: bot, updated_at: '2026-12-26T10:00:00Z',
+    html_url: 'https://github.com/mallan67/mallan-nyc/pull/711#issuecomment-10',
+    body: '<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ' +
+      JSON.stringify(state(review)) + ' -->',
+    ...options,
+  });
+
+  test('only real, completed, explicitly clean review of the audited full SHA passes', () => {
+    const r = evaluateCodexReviewRequirement(SHA, [receipt()]);
+    expect(r.record.state).toBe('success');
+    expect(r.record.sources[0].commit_sha).toBe(SHA);
+    expect(r.pending).toBe(false);
+    expect(r.failure).toBeNull();
+  });
+
+  test('missing, unavailable, wrong commit, short SHA or generic bot comment remain pending', () => {
+    for (const [sha, comments] of [
+      [SHA, []], [SHA, null], [SHA, [receipt({ ...clean, commit_sha: OTHER_SHA })]],
+      [SHA.slice(0, 7), [receipt()]], [SHA, [receipt(clean, { body: 'Looks good' })]],
+    ] as const) {
+      expect(evaluateCodexReviewRequirement(sha, comments).pending).toBe(true);
+    }
+  });
+
+  test('human lookalike, wrong bot id or malformed bot identity cannot grant a pass', () => {
+    const otherUsers = [
+      { login: 'maya', id: 1, type: 'User' },
+      { ...bot, id: 7 },
+      { ...bot, type: 'User' },
+    ];
+    for (const user of otherUsers) {
+      expect(evaluateCodexReviewRequirement(SHA, [receipt(clean, { user })]).pending).toBe(true);
+    }
+    expect(evaluateCodexReviewRequirement(SHA, [receipt(), receipt(clean, { user: { ...bot, id: 7 } })]).pending).toBe(true);
+  });
+
+  test('missing, malformed, ambiguous, in-progress or unreadable findings state never passes', () => {
+    for (const comment of [
+      receipt({ ...clean, status: 'in_progress' }),
+      receipt({ ...clean, has_any_findings: null }),
+      receipt({ ...clean, has_unresolved_findings: 'false' }),
+      receipt({ ...clean, commit_sha: [SHA] }),
+      receipt(clean, { body: '<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {broken} -->' }),
+      receipt(clean, { body: receipt().body + '\n' + receipt().body }),
+      receipt(clean, { updated_at: null }),
+    ]) {
+      expect(evaluateCodexReviewRequirement(SHA, [comment]).pending).toBe(true);
+    }
+    expect(evaluateCodexReviewRequirement(SHA, [null]).pending).toBe(true);
+  });
+
+  test('findings, unresolved findings and an exact-commit security finding block the release', () => {
+    const securityBody = '<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ' +
+      JSON.stringify(state(clean, { commit_sha: SHA, status: 'completed', has_any_findings: true, has_unresolved_findings: true })) + ' -->';
+    for (const comment of [
+      receipt({ ...clean, has_any_findings: true, has_unresolved_findings: true }),
+      receipt({ ...clean, has_any_findings: true, has_unresolved_findings: false }),
+      receipt({ ...clean, has_unresolved_findings: true }),
+      receipt(clean, { body: securityBody }),
+    ]) {
+      const r = evaluateCodexReviewRequirement(SHA, [comment]);
+      expect(r.record.state).toBe('failure');
+      expect(r.failure).not.toBeNull();
+      expect(r.pending).toBe(false);
+    }
+  });
+
+  test('latest trusted receipt supersedes an older clean receipt, including a pending re-review', () => {
+    const newer = { id: 11, updated_at: '2026-12-26T10:01:00Z' };
+    expect(evaluateCodexReviewRequirement(SHA, [receipt(), receipt({ ...clean, status: 'in_progress' }, newer)]).pending).toBe(true);
+    expect(evaluateCodexReviewRequirement(SHA, [receipt({ ...clean, has_any_findings: true }, newer), receipt()]).record.state).toBe('failure');
+    expect(evaluateCodexReviewRequirement(SHA, [receipt(), receipt({ ...clean, commit_sha: OTHER_SHA }, newer)]).pending).toBe(true);
+    expect(evaluateCodexReviewRequirement(SHA, [receipt(), receipt({ ...clean, status: 'in_progress' }, { id: 11 })]).pending).toBe(true);
+  });
+
+  // Exercise the entire shipped validator (not a reimplementation of its
+  // control flow). GitHub reads return representative REST fixtures; nothing
+  // writes a check/status, touches a provider, or consumes GitHub minutes.
+  const validator = fs.readFileSync(path.join(ROOT, 'scripts/validate-release-status.js'), 'utf8').replace(/^#![^\n]*\n/, '');
+  type Scenario = {
+    comments?: unknown; head?: string; pr?: boolean; linked?: unknown;
+    prCheck?: string; guardrails?: string; vercel?: string; required?: string;
+    reviewStatus?: boolean; badRuleset?: boolean;
+  };
+  function audit(scenario: Scenario = {}) {
+    const repo = 'mallan67/mallan-nyc';
+    const now = '2026-12-26T10:00:00Z';
+    const pr = { number: 711, head: { sha: scenario.head || SHA }, base: { repo: { full_name: repo } } };
+    const run = (name: string, conclusion: string, id: number) => ({
+      name, status: 'completed', conclusion, id, app: { id: 15368 },
+      started_at: now, completed_at: now, details_url: 'https://example.test/check',
+    });
+    const statuses = [{ context: 'Vercel', state: scenario.vercel || 'success', updated_at: now }];
+    if (scenario.reviewStatus) statuses.push({ context: 'codex-review', state: 'success', updated_at: now });
+    const commands: string[] = [];
+    const execSync = (cmd: string): string => {
+      commands.push(cmd);
+      let payload: unknown;
+      if (cmd.includes('repo view --json nameWithOwner')) payload = { nameWithOwner: repo };
+      else if (cmd.includes('/check-runs?per_page=100')) payload = { check_runs: [
+        run('pr-check', scenario.prCheck || 'success', 1), run('guardrails', scenario.guardrails || 'success', 2),
+      ] };
+      else if (cmd.includes('/statuses?per_page=100')) payload = statuses;
+      else if (cmd.includes('rulesets -f includes_parents=true')) {
+        payload = scenario.badRuleset ? {} : [[{ id: 19435006, enforcement: 'active', target: 'branch' }]];
+      } else if (cmd.includes('/rulesets/19435006')) payload = {
+        id: 19435006, enforcement: 'active', target: 'branch',
+        conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } },
+        rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [
+          { context: 'pr-check', integration_id: 15368 },
+          ...(scenario.required ? [{ context: scenario.required, integration_id: 15368 }] : []),
+        ] } }],
+      };
+      else if (cmd.includes('/commits/' + SHA + '/pulls -f per_page=100')) payload = scenario.linked === undefined ? [[pr]] : scenario.linked;
+      else if (cmd.endsWith('/pulls/711')) payload = pr;
+      else if (cmd.includes('/issues/711/comments -f per_page=100')) payload = scenario.comments === undefined ? [[receipt()]] : scenario.comments;
+      else throw new Error('Unexpected fixture command: ' + cmd);
+      if (payload === null) throw new Error('fixture service unavailable');
+      return JSON.stringify(payload);
+    };
+    const mockRequire = (name: string) => {
+      if (name === 'child_process') return { execSync };
+      if (name === './release-safety/release-truth-verdict.js') return { evaluateRequiredCheckRequirement, evaluateCodexReviewRequirement };
+      throw new Error('Unexpected require: ' + name);
+    };
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const stopped = {};
+    let exitCode: number | undefined;
+    const mockProcess = {
+      argv: ['node', 'validate-release-status.js', '--sha', SHA, ...(scenario.pr === false ? [] : ['--pr', '711']), '--json'],
+      exit: (code: number) => { exitCode = code; throw stopped; },
+    };
+    // eslint-disable-next-line no-new-func
+    try {
+      new Function('require', 'process', 'console', validator)(mockRequire, mockProcess, {
+        log: (s: string) => stdout.push(s), error: (s: string) => stderr.push(s),
+      });
+    } catch (error) {
+      if (error !== stopped) throw error;
+    }
+    if (stdout.length !== 1 || stderr.length) throw new Error('validator failed to produce JSON: ' + stderr.join(' '));
+    return { result: JSON.parse(stdout[0]), exitCode, commands };
+  }
+
+  test('clean exact-head Codex receipt + existing checks + Vercel success reaches PREVIEW, not production', () => {
+    const { result, exitCode, commands } = audit();
+    expect(result.verdict).toBe('DEPLOY_PREVIEW');
+    expect(result.sha).toBe(SHA);
+    expect(exitCode).toBe(0);
+    expect(result.evaluation.pending).toEqual([]);
+    expect(result.evaluation.required_checks.map((c: { name: string }) => c.name)).toEqual(expect.arrayContaining(['pr-check', 'guardrails', 'codex-review']));
+    expect(commands.some((c) => c.includes('--paginate --slurp') && c.includes('/issues/711/comments'))).toBe(true);
+    expect(commands.some((c) => c.includes('pr view'))).toBe(false);
+  });
+
+  test('a successful same-name status, absent API, malformed page or newer PR head cannot substitute for review', () => {
+    for (const scenario of [
+      { comments: [[]], reviewStatus: true }, { comments: null },
+      { comments: [receipt()] }, { comments: [[receipt()], {}] },
+      { head: OTHER_SHA }, { comments: [[receipt({ ...clean, commit_sha: OTHER_SHA })]] },
+    ]) {
+      const { result } = audit(scenario);
+      expect(result.verdict).toBe('DEPLOY_PENDING');
+      expect(result.evaluation.pending).toContain('codex-review');
+    }
+    expect(audit({ head: OTHER_SHA }).commands.some((c) => c.includes('/comments'))).toBe(false);
+  });
+
+  test('Codex failures and existing CI or deploy failures retain nonzero DEPLOY_FAIL', () => {
+    for (const scenario of [
+      { comments: [[receipt({ ...clean, has_any_findings: true, has_unresolved_findings: true })]] },
+      { prCheck: 'failure' }, { guardrails: 'failure' }, { vercel: 'failure' },
+    ]) {
+      const { result, exitCode } = audit(scenario);
+      expect(result.verdict).toBe('DEPLOY_FAIL');
+      expect(exitCode).toBe(1);
+      expect(result.evaluation.blocking_failures.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('active rulesets still control: explicit Claude/other required context or unreadable rulesets block', () => {
+    for (const required of ['claude-review', 'another-required-check']) {
+      const { result } = audit({ required });
+      expect(result.verdict).toBe('DEPLOY_PENDING');
+      expect(result.evaluation.pending).toContain(required);
+    }
+    const { result } = audit({ badRuleset: true });
+    expect(result.verdict).toBe('DEPLOY_PENDING');
+    expect(result.evaluation.pending).toContain('main-ruleset-required-check-discovery');
+  });
+
+  test('SHA-only audit needs an unambiguous exact-head associated PR and never substitutes another commit', () => {
+    expect(audit({ pr: false }).result.verdict).toBe('DEPLOY_PASS');
+    for (const scenario of [
+      { pr: false, head: OTHER_SHA },
+      { pr: false, linked: [[]] },
+      { pr: false, linked: [[{ base: { repo: { full_name: 123 } }, head: { sha: SHA }, number: 711 }]] },
+      { pr: false, linked: [[
+        { number: 711, head: { sha: SHA }, base: { repo: { full_name: 'mallan67/mallan-nyc' } } },
+        { number: 712, head: { sha: SHA }, base: { repo: { full_name: 'mallan67/mallan-nyc' } } },
+      ]] },
+    ]) {
+      expect(audit(scenario).result.evaluation.pending).toContain('codex-review');
+    }
   });
 });

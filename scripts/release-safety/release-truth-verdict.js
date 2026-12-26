@@ -166,6 +166,88 @@ function evaluateRequiredCheckRequirement(requirement, checkRuns, statuses) {
   };
 }
 
+/**
+ * Verify the existing GitHub Codex review receipt, not a fabricated check-run.
+ * The bot identity and v1 summary format are observed on Mallan PRs #701 (clean) and #702/#704 (findings).
+ * A receipt for another commit, a spoofed comment, an incomplete review or
+ * any finding cannot prove a clean independent review of this exact revision.
+ */
+const CODEX_REVIEW_BOT_ID = 199175422;
+const CODEX_REVIEW_BOT_LOGIN = 'chatgpt-codex-connector[bot]';
+const FULL_COMMIT_SHA = /^[a-f0-9]{40}$/i;
+
+function evaluateCodexReviewRequirement(expectedSha, comments, unavailableReason = null) {
+  const name = 'codex-review';
+  const pending = (detail, present = false, sources = []) => ({
+    record: { name, present, state: 'pending', detail, sources },
+    pending: true,
+    failure: null,
+  });
+  if (typeof expectedSha !== 'string' || !FULL_COMMIT_SHA.test(expectedSha)) return pending('full commit SHA required for Codex review proof');
+  if (!Array.isArray(comments)) return pending(unavailableReason || 'Codex review comments unavailable');
+  if (comments.some((c) => !c || typeof c !== 'object' || Array.isArray(c))) {
+    return pending('Codex comment response is malformed');
+  }
+  const potential = comments.filter((c) => c.user?.id === CODEX_REVIEW_BOT_ID ||
+    c.user?.login === CODEX_REVIEW_BOT_LOGIN);
+  const isTrusted = (c) => c.user?.id === CODEX_REVIEW_BOT_ID &&
+    c.user.login === CODEX_REVIEW_BOT_LOGIN && c.user.type === 'Bot';
+  if (potential.some((c) => !isTrusted(c))) {
+    return pending('Codex bot identity could not be verified');
+  }
+  const trusted = potential;
+  if (trusted.some((c) => typeof c.body !== 'string')) return pending('trusted Codex comment is unreadable', true);
+  const summaries = trusted.filter((c) => c.body.includes('<!-- codex-pull-request-review-summary -->') ||
+    c.body.includes('<!-- codex-review-state:'));
+  if (!summaries.length) return pending('no trusted Codex review summary for the audited commit');
+  // Never choose an older clean receipt over a newer pending/failing receipt.
+  if (summaries.some((c) => !Number.isSafeInteger(c.id) || !Number.isFinite(Date.parse(c.updated_at || '')))) {
+    return pending('Codex review summary identity or update time is unreadable', true);
+  }
+  const latest = summaries.slice().sort((a, b) =>
+    Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id - a.id)[0];
+  const url = typeof latest.html_url === 'string' ? latest.html_url : latest.url;
+  const sources = [{ source: 'Codex review summary', url, comment_id: latest.id }];
+  const markers = [...latest.body.matchAll(/<!-- codex-review-state:v1\s+([\s\S]*?)\s*-->/g)];
+  if (!latest.body.includes('<!-- codex-pull-request-review-summary -->') || markers.length !== 1) {
+    return pending('Codex review summary schema is missing or ambiguous', true, sources);
+  }
+  let state;
+  try { state = JSON.parse(markers[0][1]); }
+  catch { return pending('Codex review summary is not valid JSON', true, sources); }
+  const review = state?.code_review;
+  if (!review || typeof review.commit_sha !== 'string' || !FULL_COMMIT_SHA.test(review.commit_sha)) {
+    return pending('Codex review does not identify a full reviewed commit', true, sources);
+  }
+  const reviewedSha = String(review.commit_sha).toLowerCase();
+  const exactSha = String(expectedSha).toLowerCase();
+  sources[0].commit_sha = reviewedSha;
+  sources[0].state = review.status;
+  if (reviewedSha !== exactSha) return pending('Codex review is for a different commit', true, sources);
+  if (review.status !== 'completed') return pending('exact-commit Codex review has not completed', true, sources);
+  if (typeof review.has_any_findings !== 'boolean' || typeof review.has_unresolved_findings !== 'boolean') {
+    return pending('Codex review findings state is unreadable', true, sources);
+  }
+  const security = state.security_review;
+  const securityFinding = typeof security?.commit_sha === 'string' &&
+    security.commit_sha.toLowerCase() === exactSha && security.has_unresolved_findings === true;
+  if (review.has_any_findings || review.has_unresolved_findings || securityFinding) {
+    const detail = securityFinding || review.has_unresolved_findings
+      ? 'Codex reports unresolved findings on the audited commit'
+      : 'Codex reported findings; fresh clean exact-commit review required (any review exception remains owner-gated)';
+    return {
+      record: { name, present: true, state: 'failure', detail, sources },
+      pending: false,
+      failure: { detail, url },
+    };
+  }
+  return {
+    record: { name, present: true, state: 'success', detail: 'trusted completed clean Codex review of the exact commit', sources },
+    pending: false,
+    failure: null,
+  };
+}
+
 /** Aggregate validator layers into a single verdict. Pure function. */
 function aggregate(layers) {
   const reasons = [];
@@ -310,4 +392,4 @@ function decideExitCode(verdict, { strict = false, requireDeployProof = false } 
   }
 }
 
-module.exports = { aggregate, decideExitCode, smokeIdentityMismatches, evaluateRequiredCheckRequirement };
+module.exports = { aggregate, decideExitCode, smokeIdentityMismatches, evaluateRequiredCheckRequirement, evaluateCodexReviewRequirement };

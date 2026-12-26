@@ -17,18 +17,19 @@ import { mapRESOToInternal, RESO_FIELDS, FIELD_MAP } from '@/lib/idx/mapping';
 import { toPublicDTO } from '@/lib/idx/public-dto';
 import { CARD_SELECT_FIELDS } from '@/lib/idx/card-fields';
 import { B26_MEDIA } from '@/lib/idx/trestle-mapper';
+import { CRM_BATH_COMPONENT_FIELDS } from '@/lib/search/crm-idx-filter';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const TOUR_FIELDS = ['VirtualTourURLBranded', 'VirtualTourURLBranded2', 'VirtualTourURLBranded3', 'VirtualTourURLUnbranded', 'VirtualTourURLUnbranded2', 'VirtualTourURLUnbranded3'];
 /** The repo's copy of the live Cotality $metadata (scripts/cotality/pull-enums.mjs writes it; the Property entity maps each field to its type). */
 const MIRROR = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/cotality-enums.live.json'), 'utf8')) as { source: string; entities: { Property: Record<string, string> } };
 /** The field names of SEARCH_SELECT_FIELDS in the search route, read from its source (the route module needs the Next runtime). The list is a
- * plain array literal of string literals plus spreads that build names from parts ("CoListAgent" + "MlsId"), so it is evaluated, not regex-matched. */
+ * array literal of string literals plus spreads (including the canonical CRM bathroom-component fields), so it is evaluated against the actual imported constant, not regex-matched. */
 const searchSelectFields = (): string[] => {
   const source = fs.readFileSync(path.join(ROOT, 'app/api/idx/search/route.ts'), 'utf8');
   const start = source.indexOf('[', source.indexOf('export const SEARCH_SELECT_FIELDS = '));
   const end = source.indexOf('\n]', start) + 2;
-  const fields = new Function('return ' + source.slice(start, end))() as unknown;
+  const fields = new Function('CRM_BATH_COMPONENT_FIELDS', 'return ' + source.slice(start, end))(CRM_BATH_COMPONENT_FIELDS) as unknown;
   if (!Array.isArray(fields) || !fields.every((f) => typeof f === 'string')) throw new Error('SEARCH_SELECT_FIELDS did not evaluate to a list of names');
   return fields;
 };
