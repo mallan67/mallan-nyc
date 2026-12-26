@@ -178,6 +178,14 @@ export interface CmaCompsResult {
 
 const quoteKey = (k: string) => `'${escapeOData(String(k))}'`;
 
+/** Preserve the provider's date as evidence, but don't let an impossible calendar
+ * date or an absent sale CloseDate contribute to the calculated sale estimate. */
+function validCmaCloseDate(value: string | null): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000-")) return false;
+  const timestamp = Date.parse(value + "T00:00:00Z");
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
 /**
  * One comparable from a mapped live listing, adjusted to the subject. Pure; unit-tested.
  * Sign convention: an adjustment moves the comparable's price toward what it would have fetched as
@@ -188,7 +196,7 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
   const status = String(listing.status || "");
   const rental = cmaSearchSide(subject.listing_type) === "rental";
   const listPrice = Number.isFinite(Number(listing.price)) && Number(listing.price) > 0 ? Number(listing.price) : 0;
-  const closePrice = status === "CLOSED" && typeof listing.closePrice === "number" && listing.closePrice > 0 ? listing.closePrice : null;
+  const closePrice = status === "CLOSED" && typeof listing.closePrice === "number" && Number.isFinite(listing.closePrice) && listing.closePrice > 0 ? listing.closePrice : null;
   const basePrice = status === "CLOSED" ? (closePrice ?? 0) : listPrice;
   const beds = listing.beds != null ? Number(listing.beds) : null;
   // Only the mapper's verified fractional count may influence this adjustment;
@@ -262,11 +270,20 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
     if (areaDiff < 0.1) similarity += 15;
     else if (areaDiff < 0.2) similarity += 10;
   }
-  // Keep anomalous or incomplete evidence visible without treating an asking price as a closed deal.
-  let dataNote: string | null = null;
+  // Preserve every selected comparable, its actual amount and the agent's
+  // adjustments. A source anomaly is visible evidence, not a reason to delete it.
+  const sourceNotes: string[] = [];
   const closeDate = listing.closedDate ? String(listing.closedDate).slice(0, 10) : null;
-  if (status === "CLOSED" && closeDate && closeDate > new Date().toISOString().slice(0, 10)) { dataNote = `close date ${closeDate} is in the future (Cotality data error)`; similarity = Math.min(similarity, 20); }
-  else if (status === "CLOSED" && !closePrice) { dataNote = "Close price is not reported by Cotality"; }
+  if (status === "CLOSED") {
+    if (!closeDate) sourceNotes.push("Close date not reported by Cotality" + (rental ? "" : " — context only for the calculated sale estimate"));
+    else if (!validCmaCloseDate(closeDate)) sourceNotes.push("Invalid close date reported by Cotality: " + closeDate + " — context only for the calculated estimate");
+    else if (closeDate > new Date().toISOString().slice(0, 10)) {
+      sourceNotes.push(`Close date ${closeDate} is in the future (Cotality data error) — context only for the calculated estimate`);
+      similarity = Math.min(similarity, 20);
+    }
+    if (closePrice == null) sourceNotes.push("Close price is not reported by Cotality");
+  }
+  const dataNote = sourceNotes.length ? sourceNotes.join("; ") : null;
 
   return {
     listing_key: String(listing.wid || listing.id || ""),
@@ -278,7 +295,7 @@ export function compFromListing(subject: CmaInput, listing: Record<string, unkno
     status,
     list_price: listPrice,
     close_price: closePrice,
-    close_date: listing.closedDate ? String(listing.closedDate).slice(0, 10) : null,
+    close_date: closeDate,
     bedrooms: beds,
     bathrooms: baths,
     living_area: sqft,
@@ -437,9 +454,13 @@ export async function findComps(subject: CmaInput, maxComps = 10): Promise<CmaCo
   return { comps: picked ? comps : comps.sort((a, b) => b.similarity_score - a.similarity_score).slice(0, maxComps), subject_bathrooms: evidence };
 }
 
-/** The weighted estimate uses achieved prices; active/pending comparables remain in the report as market context. */
-export function estimateValue(comps: CompResult[]): { estimated: number; low: number; high: number } {
-  const evidence = comps.filter(c => c.status === "CLOSED" && c.close_price != null && c.close_price > 0 && c.adjusted_price > 0 && c.similarity_score > 0 && (!c.close_date || c.close_date <= new Date().toISOString().slice(0, 10)));
+/** The weighted estimate uses achieved prices. Sale evidence needs a verified
+ * close date; rent evidence keeps its distinct monthly achieved-price semantics.
+ * All selected comparables, including context, remain in the saved report. */
+export function estimateValue(comps: CompResult[], side: SearchSide = "sale"): { estimated: number; low: number; high: number } {
+  const asOf = new Date().toISOString().slice(0, 10);
+  const evidence = comps.filter(c => c.status === "CLOSED" && c.close_price != null && Number.isFinite(c.close_price) && c.close_price > 0 && Number.isFinite(c.adjusted_price) && c.adjusted_price > 0 && Number.isFinite(c.similarity_score) && c.similarity_score > 0 &&
+    (c.close_date ? validCmaCloseDate(c.close_date) && c.close_date <= asOf : side === "rental"));
   if (evidence.length === 0) return { estimated: 0, low: 0, high: 0 };
   const totalWeight = evidence.reduce((s, c) => s + c.similarity_score, 0);
   const weightedAvg = evidence.reduce((s, c) => s + c.adjusted_price * c.similarity_score, 0) / totalWeight;

@@ -241,6 +241,7 @@ describe('POST /api/crm/cma — empty-comps fail-loud', () => {
     expect(res.status).toBe(201);
     expect(cmaReportCreateMock).toHaveBeenCalledTimes(1);
     expect(estimateValueMock).toHaveBeenCalledTimes(1);
+    expect(estimateValueMock).toHaveBeenCalledWith(expect.any(Array), 'sale');
     expect(cmaReportCreateMock).toHaveBeenCalledWith({
       data: expect.objectContaining({
         subject_details: expect.objectContaining({
@@ -454,6 +455,7 @@ describe('POST /api/crm/cma — rental report persistence', () => {
     }));
     expect(res.status).toBe(201);
     expect(await res.json()).toMatchObject({ valuation: null });
+    expect(estimateValueMock).toHaveBeenCalledWith(expect.any(Array), 'rental');
     expect(cmaReportCreateMock).toHaveBeenCalledWith({ data: expect.objectContaining({
       estimated_value: null, price_range_low: null, price_range_high: null,
       subject_details: expect.objectContaining({ listing_type: 'rental', subject_rent: 4500, monthly_cost: undefined,

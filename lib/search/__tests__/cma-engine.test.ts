@@ -145,10 +145,22 @@ describe("compSearchParams through the Agent Search mapping layer", () => {
 });
 
 describe("estimateValue", () => {
+  it("uses valid dated achieved sales for the calculated sale estimate while retaining other evidence", () => {
+    const dated = compFromListing(subject, { wid: "SYNTH-VALID", status: "CLOSED", price: 900000, closePrice: 800000, closedDate: "2025-01-01" });
+    const missing = compFromListing(subject, { wid: "SYNTH-MISSING", status: "CLOSED", price: 1400000, closePrice: 1300000 });
+    const impossible = compFromListing(subject, { wid: "SYNTH-INVALID", status: "CLOSED", price: 1700000, closePrice: 1600000, closedDate: "2025-02-30" });
+    const future = compFromListing(subject, { wid: "SYNTH-FUTURE", status: "CLOSED", price: 2100000, closePrice: 2000000, closedDate: "9999-01-01" });
+    expect(estimateValue([dated, missing, impossible, future], "sale").estimated).toBe(800000);
+    expect(estimateValue([missing, impossible, future], "sale")).toEqual({ estimated: 0, low: 0, high: 0 });
+    expect(missing.close_price).toBe(1300000);
+    expect(missing.data_note).toMatch(/close date not reported/i);
+    expect(impossible.data_note).toMatch(/invalid close date/i);
+    expect(future.data_note).toMatch(/future/i);
+  });
   it("weights adjusted prices by similarity with a ±5% range", () => {
     const comps = [
-      { status: "CLOSED", close_price: 1_000_000, adjusted_price: 1_000_000, similarity_score: 100 },
-      { status: "CLOSED", close_price: 500_000, adjusted_price: 500_000, similarity_score: 50 },
+      { status: "CLOSED", close_date: "2025-01-01", close_price: 1_000_000, adjusted_price: 1_000_000, similarity_score: 100 },
+      { status: "CLOSED", close_date: "2025-02-01", close_price: 500_000, adjusted_price: 500_000, similarity_score: 50 },
       { status: "ACTIVE", close_price: null, adjusted_price: 20_000_000, similarity_score: 100 },
     ] as unknown as Parameters<typeof estimateValue>[0];
     const v = estimateValue(comps);
@@ -169,8 +181,9 @@ describe("sale and rental price evidence", () => {
     expect(closed).toMatchObject({ list_price: 4500, close_price: 4200, adjusted_price: 4200, monthly_cost: null, adjustments: [] });
     expect(active).toMatchObject({ list_price: 9000, close_price: null, adjusted_price: 9000, monthly_cost: null });
     expect(unknown).toMatchObject({ close_price: null, adjusted_price: 0 });
-    expect(estimateValue([closed, active, unknown]).estimated).toBe(4200);
-    expect(estimateValue([active, unknown]).estimated).toBe(0);
+    expect(estimateValue([closed, active, unknown], "rental").estimated).toBe(4200);
+    expect(closed.data_note).toMatch(/close date not reported/i);
+    expect(estimateValue([active, unknown], "rental").estimated).toBe(0);
   });
 
   it("uses the subject building instead of an unrestricted citywide search when geography is absent", () => {

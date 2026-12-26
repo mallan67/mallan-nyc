@@ -125,7 +125,7 @@ export async function POST(req: NextRequest) {
   }
 
   // No achieved-price evidence: keep selected comparables and agent opinion, not a fictitious $0 valuation.
-  const estimate = estimateValue(comps);
+  const estimate = estimateValue(comps, cmaSide);
   const valuation = estimate.estimated > 0 ? estimate : null;
 
   const report = await prisma.cmaReport.create({

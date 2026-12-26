@@ -832,7 +832,8 @@ describe('CMA saved subject facts through editable form and rendered report', ()
     w.compGenerateReport();
     w.populateReportPreview();
     const root = d.getElementById('previewCma')!;
-    return { root, headline: root.querySelector('h3[style*="font-size:22px"]')?.textContent,
+    const chart = [...root.querySelectorAll('h3')].find(h => /^(Monthly Rent|Sale Price) Comparison$/.test(h.textContent || ''))?.parentElement;
+    return { root, chart, headline: root.querySelector('h3[style*="font-size:22px"]')?.textContent,
       rentRow: [...root.querySelectorAll('tr')].find(tr => tr.cells[0]?.textContent?.trim() === 'Rent / month')?.cells[1]?.textContent };
   };
   const close = () => { w.closeReportPreview(); w.closeReportsModal(); };
@@ -917,6 +918,10 @@ describe('CMA saved subject facts through editable form and rendered report', ()
       const restored = preview();
       expect(restored.headline).toBe('$3,675/mo');
       expect(restored.rentRow).toBe('$3,675/mo');
+      expect(restored.chart?.textContent).toContain('$3,675/mo');
+      expect(restored.chart?.textContent).not.toContain('$4,900');
+      expect(restored.root.textContent).not.toContain('$4,900');
+      expect(w.buildFullReportHTML('Reviewed rental CMA')).not.toContain('$4,900');
       expect(restored.root.textContent).toContain('0 BR');
       expect(restored.root.textContent).toContain('640 SF');
       close();
@@ -924,7 +929,10 @@ describe('CMA saved subject facts through editable form and rendered report', ()
       delete item.subject_details.subject_rent;
       w.compClearCriteria(); w.compLoadCma('linked-rent'); await sleep(50);
       expect(input('compSubjectMonthly').value).toBe('');
-      expect(preview().headline).toBe('Not reported');
+      const unknown = preview();
+      expect(unknown.headline).toBe('Not reported');
+      expect(unknown.chart?.textContent).toContain('Not reported');
+      expect(unknown.chart?.textContent).not.toContain('$4,900');
       close();
       // Even the street-only report option must honor the verified live address restriction.
       live.addressDisplayYN = false;
@@ -943,6 +951,166 @@ describe('CMA saved subject facts through editable form and rendered report', ()
       }
     } finally {
       w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.get = origGet; reset();
+    }
+  });
+
+  // Capture the real generated file, without clicking a link or sending email.
+  const capturedExport = async (generate: () => void): Promise<string> => {
+    const originalCreate = w.URL.createObjectURL, originalRevoke = w.URL.revokeObjectURL;
+    const originalClick = w.HTMLAnchorElement.prototype.click;
+    let blob: any;
+    w.URL.createObjectURL = (b: any) => { blob = b; return 'blob:synthetic-cma-test'; };
+    w.URL.revokeObjectURL = () => undefined;
+    w.HTMLAnchorElement.prototype.click = () => undefined;
+    try { generate(); } finally {
+      w.URL.createObjectURL = originalCreate; w.URL.revokeObjectURL = originalRevoke;
+      w.HTMLAnchorElement.prototype.click = originalClick;
+    }
+    expect(blob).toBeDefined();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new w.FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+  };
+
+  it('uses the reviewed rent and achieved comparable amount in the real CMA CSV and Excel downloads, without changing a normal listing export', async () => {
+    const origSearch = w.MallanAPI.idx.search, origGet = w.MallanAPI.cma.get;
+    const comp = { ...storedComp('rental'), data_note: 'Synthetic source verification note' };
+    const item = { id: 'export-rent', property_address: '10 Reviewed Avenue', borough: 'Manhattan',
+      subject_details: { listing_type: 'rental', subject_listing_key: 'EXPORT-SUBJECT-KEY', bedrooms: 0, subject_rent: 3675, living_area: 640 },
+      comps: [comp], estimated_value: 4000, price_range_low: 3800, price_range_high: 4200 };
+    const live = { id: 'EXPORT-SUBJECT-ID', wid: 'EXPORT-SUBJECT-KEY', address: '10 Reviewed Avenue',
+      listingCategory: 'rental', status: 'ACTIVE', price: 4900, beds: 2, intSqft: 900 };
+    w.MallanAPI.idx.search = async () => ({ listings: [live], total: 1 });
+    w.MallanAPI.cma.get = async () => ({ item });
+    const fields = [...d.querySelectorAll<HTMLInputElement>('.report-field')];
+    const originalFields = fields.map(f => f.checked);
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('rent'); w.compClearCriteria();
+      w.compLoadCma('export-rent'); await sleep(50);
+      preview();
+      fields.forEach(f => { f.checked = ['price','status','bedrooms','approxInteriorSqft'].includes(f.dataset.field || ''); });
+      expect(w.getSelectedReportFields()).toContain('price');
+      const csv = await capturedExport(() => w.exportReportCSV());
+      expect(csv).toContain('"3675"');
+      expect(csv).toContain('"4000"');
+      expect(csv).not.toContain('"4900"');
+      expect(csv).not.toContain('"4100"');
+      expect(csv).toContain('Rent / month');
+      expect(csv).toContain('Synthetic source verification note');
+      const excel = await capturedExport(() => w.exportReportExcel());
+      expect(excel).toContain('>3675<');
+      expect(excel).toContain('>4000<');
+      expect(excel).not.toContain('>4900<');
+      expect(excel).not.toContain('>4100<');
+      expect(excel).toContain('Rent / month');
+      expect(excel).toContain('Synthetic source verification note');
+      w.reportState.format = 'grid';
+      const ordinary = await capturedExport(() => w.exportReportCSV());
+      expect(ordinary).toContain('"4900"');
+      expect(ordinary).not.toContain('"3675"');
+      expect(live.price).toBe(4900);
+    } finally {
+      fields.forEach((f, i) => { f.checked = originalFields[i]; });
+      w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.get = origGet; reset();
+    }
+  });
+
+  it('uses the exact priced comparable snapshot in the CMA table, chart, summary, grid and generated HTML after the provider changes', async () => {
+    const origSearch = w.MallanAPI.idx.search, origCreate = w.MallanAPI.cma.create;
+    const priced = { ...storedComp('rental'), bedrooms: 0, bathrooms: 1, living_area: 650, days_on_market: 0,
+      price_per_sqft: 6, status: 'CLOSED', close_price: 4000, list_price: 4100 };
+    const source = { id: priced.listing_id, wid: priced.listing_key, address: priced.address, unit: priced.unit, listingCategory: 'rental',
+      status: 'CLOSED', price: 4701, closePrice: 4599, beds: 2, baths: 2, intSqft: 800, floor: 6, dom: 9 };
+    w.MallanAPI.idx.search = async () => ({ listings: [source], total: 1 });
+    w.MallanAPI.cma.create = async (body: any) => saveResult({
+      id: 'priced-snapshot', property_address: body.property_address, subject_details: body, comps: [priced],
+      estimated_value: 4000, price_range_low: 3800, price_range_high: 4200,
+    });
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('rent'); w.compClearCriteria(); w.openCompPage('property');
+      input('compPropertyAddress').value = '35 Test Avenue';
+      (d.querySelector('input[name="compWhere"][value="building"]') as HTMLInputElement).checked = true;
+      input('compSubjectMonthly').value = '3600';
+      w.compSearch('property'); await sleep(50);
+      w.compSaveCma(); await sleep(50);
+      const restored = preview();
+      expect(restored.headline).toBe('$3,600/mo');
+      expect(restored.chart?.textContent).toContain('$4,000/mo');
+      expect(restored.root.textContent).not.toContain('$4,599');
+      expect(restored.root.textContent).not.toContain('$4,701');
+      const table = [...restored.root.querySelectorAll('table')].find(t => t.textContent?.includes('Rent/mo'));
+      const row = [...(table?.querySelectorAll<HTMLTableRowElement>('tbody tr') || [])][0];
+      expect(row?.textContent).toContain('$4,000/mo');
+      const bedColumn = [...(table?.querySelectorAll('thead th') || [])].findIndex(th => th.textContent?.trim() === 'BR');
+      expect(bedColumn).toBeGreaterThan(0);
+      expect(row?.cells[bedColumn]?.textContent).toBe('0');
+      expect(w.buildFullReportHTML('Reviewed priced CMA')).not.toContain('$4,599');
+      expect(source.closePrice).toBe(4599);
+      expect(source.beds).toBe(2);
+    } finally {
+      w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.create = origCreate; reset();
+    }
+  });
+
+  it('shows the agent-entered pricing opinion in the actual CMA before calculation, independently of the selected comparable estimate', async () => {
+    const originalSearch = w.MallanAPI.idx.search;
+    const comp = storedComp('rental');
+    w.MallanAPI.idx.search = async () => ({ listings: [{ id: comp.listing_id, wid: comp.listing_key,
+      address: comp.address, unit: comp.unit, listingCategory: 'rental', status: 'CLOSED',
+      price: comp.list_price, closePrice: comp.close_price, beds: 1, baths: 1, intSqft: 650 }], total: 1 });
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('rent'); w.compClearCriteria(); w.openCompPage('property');
+      input('compPropertyAddress').value = '45 Test Avenue';
+      (d.querySelector('input[name="compWhere"][value="building"]') as HTMLInputElement).checked = true;
+      input('compSubjectMonthly').value = '3600';
+      w.compSearch('property'); await sleep(50);
+      w.compSetOpinion('list_price', '3900'); w.compSetOpinion('sale_price_90', '3850');
+      w.compSetOpinion('comments', 'Agent reviewed this evidence.');
+      const report = preview();
+      expect(report.root.textContent).toContain('Suggested asking rent / month');
+      expect(report.root.textContent).toContain('$3,900');
+      expect(report.root.textContent).toContain('Expected achieved rent / month');
+      expect(report.root.textContent).toContain('$3,850');
+      expect(report.root.textContent).toContain('Agent reviewed this evidence.');
+      expect(report.root.textContent).not.toContain('Estimated Monthly Rent');
+      expect(w.buildFullReportHTML('Agent opinion')).toContain('Agent reviewed this evidence.');
+    } finally {
+      w.MallanAPI.idx.search = originalSearch; reset();
+    }
+  });
+
+  it('keeps a changed comparable selection on its own transaction side without inheriting a stale opinion or rewriting provider facts', () => {
+    const original = { ...w.reportState };
+    const subject = { id: 'SYNTH-S', listingCategory: 'rental', status: 'ACTIVE', price: 4900, address: '10 Source Avenue', unit: '5C', addressDisplayYN: false, beds: 2 };
+    const closed = { id: 'SYNTH-C', wid: 'SYNTH-CURRENT-KEY', listingCategory: 'rental', status: 'CLOSED', price: 4500, closePrice: null, beds: 0, dom: 0 };
+    const sale = { id: 'SYNTH-OTHER', wid: 'SYNTH-SALE-KEY', listingCategory: 'sale', status: 'ACTIVE', price: 900000 };
+    const source = [closed, sale, subject];
+    try {
+      w.reportState.cmaSubjectId = subject.id;
+      w.reportState.cmaSubjectFacts = { address: '10 Reviewed Avenue', unit: '5C', rent: 3675, beds: 0, monthly: null };
+      w.reportState.cmaComps = [{ ...storedComp('rental'), listing_key: 'SYNTH-OLD-KEY' }];
+      w.reportState.cmaValuation = { low: 3800, estimated: 4000, high: 4200 };
+      w.reportState.cmaOpinion = { list_price: 3900, comments: 'Retained agent judgment' };
+      const view = w.getCmaReportView(source);
+      expect(view.rental).toBe(true);
+      expect(view.exact).toBe(false);
+      expect(view.valuation).toBeNull();
+      expect(view.priced).toEqual([]);
+      expect(view.opinion).toMatchObject({ list_price: 3900, comments: 'Retained agent judgment' });
+      expect(view.rows.map((r: any) => r.id)).toEqual([subject.id, closed.id]);
+      expect(view.subject.price).toBe(3675);
+      expect(view.subject.beds).toBe(0);
+      expect(view.comps[0]).toMatchObject({ price: null, beds: 0, dom: 0, _cmaPriceBasis: 'Closed' });
+      expect(w.reportAddressValues(view.subject, { fullListingAddress: true }, view)).toEqual(['Address Upon Request', '', '', '']);
+      expect(subject).toMatchObject({ price: 4900, address: '10 Source Avenue', beds: 2 });
+      expect(closed).toMatchObject({ price: 4500, closePrice: null, beds: 0, dom: 0 });
+      w.reportState.cmaSubjectId = 'OTHER-SUBJECT';
+      expect(w.getCmaReportView(source).opinion).toBeNull();
+    } finally {
+      Object.assign(w.reportState, original);
     }
   });
 

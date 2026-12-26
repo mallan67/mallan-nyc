@@ -500,7 +500,7 @@
             h += '<td class="px-2 py-1.5"><button onclick="compOpen(\'' + esc(l.id) + '\')" class="text-blue-600 hover:underline">Open</button></td></tr>';
         });
         h += '</tbody></table></div>';
-        h += '<p class="text-[10px] text-gray-400 mt-2">Prices: close price for sold or rented listings, list price otherwise. Days on market derived from Cotality OnMarketDate. For internal reference only; not an appraisal.</p>';
+        h += '<p class="text-[10px] text-gray-400 mt-2">Prices: close price for sold or rented listings, list price otherwise. Days on market derived from Cotality OnMarketDate. Comparative market analysis; not an appraisal.</p>';
         h += '<div id="compAdjust-' + page + '"></div>';
         out.innerHTML = h;
         renderAdjustments(page);
@@ -534,12 +534,12 @@
         h += '<div class="overflow-x-auto"><table class="w-full text-xs"><thead><tr class="border-b bg-gray-50 text-left">' +
             '<th class="px-2 py-1.5">Comparable</th><th class="px-2 py-1.5">Live facts (Cotality)</th>';
         MANUAL_VARS.forEach(function (v) { h += '<th class="px-2 py-1.5 whitespace-nowrap">' + esc(v.label) + '</th>'; });
-        h += '<th class="px-2 py-1.5">Other $ (+/−)</th>' + (Object.keys(_lastComps).length ? '<th class="px-2 py-1.5 text-right">Net adj.</th><th class="px-2 py-1.5 text-right">Adjusted</th><th class="px-2 py-1.5 text-right">Weight</th>' : '') + '</tr></thead><tbody>';
+        h += '<th class="px-2 py-1.5">Other $ (+/−)</th>' + (Object.keys(_lastComps).length ? '<th class="px-2 py-1.5 text-right">Net adj.</th><th class="px-2 py-1.5 text-right">Adjusted</th><th class="px-2 py-1.5 text-right">Similarity</th>' : '') + '</tr></thead><tbody>';
         rows.forEach(function (l) {
             var wid = String(l.wid || l.id); var m = _manual[wid] || {}; var priced = _lastComps[wid];
             var facts = [l.intSqft ? Number(l.intSqft).toLocaleString() + ' SF' : 'SF —', _side === 'sale' ? (l.totalMonthly > 0 ? money(l.totalMonthly) + '/mo' : 'monthlies —') : '', l.floor ? 'floor ' + esc(l.floor) : '', l.exposures ? 'exp. ' + esc(l.exposures) : '', l.View ? 'view ' + esc(l.View) : '', l.PatioAndPorchFeatures ? 'outdoor ' + esc(l.PatioAndPorchFeatures) : '', l.yearBuilt ? 'built ' + esc(l.yearBuilt) : ''].filter(Boolean).join(' · ');
             h += '<tr class="border-b align-top"><td class="px-2 py-1.5 whitespace-nowrap"><div class="font-medium">' + esc(l.address) + (l.unit ? ' #' + esc(l.unit) : '') + '</div><div class="text-[10px] text-gray-500">' + esc(l.status) + ' · ' + money(rowPrice(l)) + '</div></td>' +
-                '<td class="px-2 py-1.5 text-[10px] text-gray-600 max-w-[16rem]">' + facts + '</td>';
+                '<td class="px-2 py-1.5 text-[10px] text-gray-600 max-w-[16rem]">' + facts + (priced && priced.data_note ? '<div class="text-amber-700 mt-1">' + esc(priced.data_note) + '</div>' : '') + '</td>';
             MANUAL_VARS.forEach(function (v) {
                 h += '<td class="px-1 py-1.5"><select class="border rounded px-1 py-1 text-[11px]" onchange="compSetManual(\'' + esc(wid) + '\',\'' + v.key + '\', this.value)">' + opt(v.steps, m[v.key] || 0) + '</select>' +
                     (v.fact && v.fact(l) ? '<div class="text-[10px] text-gray-400 mt-0.5">' + esc(v.fact(l)) + '</div>' : '') + '</td>';
