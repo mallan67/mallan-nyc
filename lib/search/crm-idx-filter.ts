@@ -270,6 +270,33 @@ const isPresent = (v: unknown) => v !== null && v !== undefined && v !== "";
 const tokens = (v: unknown) => (isPresent(v) ? String(v).split(",").map((s) => s.trim()).filter(Boolean) : []);
 const hasRealValue = (v: unknown) => tokens(v).some((t) => !NONE_VALUES.includes(t));
 
+// AttendanceType is an RLS CustomFields key, not a Property OData enum. Live Mallan feed
+// 2026-12-26: all 16 current members were observed; some delivered rows still held retired
+// DoormanFullTime/PartTime and VideoDoormanYes. Compare canonical tokens at the CRM
+// read boundary only: keep the provider's raw value and the existing saved-search input intact.
+// CRM "Yes" attendance boxes mean ANY of Yes / FullTime / PartTime in that same staffing role.
+const ATTENDANCE_ROLES = ["doorperson", "videodoorperson", "concierge", "elevatorattendance", "lobbyattendant"] as const;
+function attendanceToken(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^(video)?doorman(?=(?:yes|fulltime|parttime)$)/, (_, video: string | undefined) => video ? "videodoorperson" : "doorperson");
+}
+function positiveAttendance(raw: string): boolean {
+  const v = attendanceToken(raw);
+  return ATTENDANCE_ROLES.some((role) => v === role + "yes" || v === role + "fulltime" || v === role + "parttime");
+}
+function attendanceTest(raw: string): ((v: unknown) => boolean) | null {
+  const wanted = attendanceToken(raw);
+  if (wanted === "none") return (v) => tokens(v).some((t) => attendanceToken(t) === "none");
+  if (!positiveAttendance(wanted)) return null;
+  const anyRole = ATTENDANCE_ROLES.find((role) => wanted === role + "yes");
+  return (v) => tokens(v).some((t) => {
+    const value = attendanceToken(t);
+    return anyRole
+      ? value === anyRole + "yes" || value === anyRole + "fulltime" || value === anyRole + "parttime"
+      : value === wanted;
+  });
+}
+
+
 function compare(actual: number, op: Op, expected: number): boolean {
   switch (op) {
     case "eq": return actual === expected;
@@ -560,7 +587,7 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
     const exclusions: Array<(v: unknown) => boolean> = [];
     for (const raw of rawValues) {
       const pv = parseValue(raw);
-      if ("present" in pv) { choices.push(hasRealValue); continue; }
+      if ("present" in pv) { choices.push(key === "AttendanceType" ? (v) => tokens(v).some(positiveAttendance) : hasRealValue); continue; }
       if ("absent" in pv) { choices.push((v) => !hasRealValue(v)); continue; }
       if (FAIR_HOUSING_REFUSED.test(pv.value)) { refuse(criterion, key, "Fair Housing: not a permitted search criterion"); return null; }
       if (facts.kind === "number" || facts.kind === "timestamp") {
@@ -576,7 +603,14 @@ export function buildCrmIdxQuery(params: URLSearchParams, geo: GeoInventory | nu
         if (b === null) { refuse(criterion, key, `'${pv.value}' is not Yes/No for ${key}`); return null; }
         base = (v) => String(v) === (b ? "1" : "0");
       } else if (facts.kind === "list") {
-        base = (v) => tokens(v).includes(pv.value);
+        if (key === "AttendanceType") {
+          const test = attendanceTest(pv.value);
+          if (!test || (pv.op !== "eq" && pv.op !== "ne")) {
+            refuse(criterion, key, `'${pv.value}' is not a valid AttendanceType selection`);
+            return null;
+          }
+          base = test;
+        } else base = (v) => tokens(v).includes(pv.value);
       } else {
         const lower = pv.value.toLowerCase();
         base = (v) => String(v ?? "").toLowerCase() === lower;

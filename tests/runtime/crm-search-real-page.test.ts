@@ -15,7 +15,7 @@
  */
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { buildCrmIdxQuery } from '@/lib/search/crm-idx-filter';
+import { buildCrmIdxQuery, applyLocalCriteria } from '@/lib/search/crm-idx-filter';
 
 // The agent/office and listing-agreement clauses now live inside the live-contract query builder (integration 2026-10-28):
 // the whole Cotality filter string is buildCrmIdxQuery(params).filter.
@@ -718,4 +718,31 @@ describe('detail media on the real page: only a Photo is a photo (a video or a t
     await sleep(300);
     expect(calls.filter((c) => c.includes('/api/media/batch') && c.includes('L-MEDIA-BARE'))).toHaveLength(1);
   });
+});
+
+// Live Cotality evidence (2026-12-26): current Doorperson codes and retained Doorman codes coexist.
+// Restore the old criterion unchanged and prove the real CRM page sends it to the server's
+// CustomProperty filter, not an unsupported scalar Property field.
+describe('saved attendance criteria on the real CRM page', () => {
+  for (const [side, tab] of [['sale', 'sale'], ['rental', 'rent']] as const) {
+    it('restores a retired full-time doorman criterion and matches current plus retained rows on ' + side, async () => {
+      expect(w._criteriaToFormFields({ listing_type: side, _search_tab: tab, _search_mode: 'advanced', checkbox_filters: JSON.stringify({ AttendanceType: ['DoormanFullTime'] }) })).toEqual([]);
+      const criteria = w.collectSearchCriteria();
+      expect(criteria.checkboxFilters?.AttendanceType).toEqual(['DoormanFullTime']);
+      calls.length = 0;
+      w.performSearch();
+      await sleep(350);
+      const sent = searchUrl().searchParams;
+      expect(sent.get('type')).toBe(side);
+      expect(JSON.parse(sent.get('checkboxFilters') || '{}').AttendanceType).toEqual(['DoormanFullTime']);
+      const q = buildCrmIdxQuery(sent);
+      expect(q.refused).toEqual([]);
+      expect(q.filter).not.toContain('AttendanceType');
+      const row = (value: string) => ({ CustomProperty: [{ CustomFields: JSON.stringify({ AttendanceType: value }) }] });
+      const current = row('DoorpersonFullTime,ConciergeYes');
+      const retained = row('DoormanFullTime');
+      const other = row('VideoDoorpersonFullTime');
+      expect(applyLocalCriteria([current, retained, other], q.local)).toEqual([current, retained]);
+    });
+  }
 });

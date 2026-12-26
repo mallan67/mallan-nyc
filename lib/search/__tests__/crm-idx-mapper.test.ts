@@ -7,6 +7,43 @@ import {
 } from "@/lib/search/crm-idx-mapper";
 
 describe("crm idx mapper", () => {
+  it("labels the actual live ListingAgreement and preserves its raw value", () => {
+    const labels = {
+      CoExclusiveAgency: "Co-Exclusive Agency",
+      ExclusiveAgency: "Exclusive Agency",
+      ExclusiveRightToLease: "Exclusive Right to Lease",
+      ExclusiveRightToSell: "Exclusive Right to Sell",
+      ExclusiveRightWithException: "Exclusive Right with Exception",
+      Net: "Net",
+      NonExclusiveAgency: "Non-Exclusive Agency",
+      Open: "Open",
+      Probate: "Probate",
+      PropertyManagement: "Property Management",
+      SellerReserved: "Seller Reserved",
+    };
+    for (const [raw, label] of Object.entries(labels)) {
+      const result = mapTrestleToCrmListing({ ListingId: "RLS-test", PropertyType: "Residential", StandardStatus: "Active", ListingAgreement: raw }, 0);
+      expect(result.ListingAgreement).toBe(raw);
+      expect(result.listingType).toBe(label);
+    }
+  });
+
+  it("does not treat an absent or unknown agreement as exclusive or mislabel actual listing attribution", () => {
+    const raw = { ListingId: "RLS-test", PropertyType: "ResidentialLease", StandardStatus: "Active", ListOfficeName: "Provider-listed office", ListAgentFullName: "Provider-listed agent", CoListOfficeName: "Provider co-office", CoListAgentFullName: "Provider co-agent" };
+    const absent = mapTrestleToCrmListing(raw, 0);
+    expect(absent.listingType).toBe("Not reported");
+    expect(absent.ListingAgreement).toBeNull();
+    const other = mapTrestleToCrmListing({ ...raw, ListingAgreement: "UnexpectedProviderValue" }, 0);
+    expect(other.listingType).toBe("Unrecognized listing agreement");
+    expect(other.ListingAgreement).toBe("UnexpectedProviderValue");
+    const co = mapTrestleToCrmListing({ ...raw, ListingAgreement: "CoExclusiveAgency" }, 0);
+    expect(co.company).toBe(raw.ListOfficeName);
+    expect(co.agentName).toBe(raw.ListAgentFullName);
+    expect(co.listingType).toBe("Co-Exclusive Agency");
+    expect(co.coAgents[0].name).toBe(raw.CoListAgentFullName);
+    expect(co.coAgents[0].office?.name).toBe(raw.CoListOfficeName);
+  });
+
   it("maps display property type without using Apartment as a display label", () => {
     expect(mapDisplayPropertyType({ CommonInterest: "Condominium" })).toBe("Condo");
     expect(mapDisplayPropertyType({ CommonInterest: "StockCooperative" })).toBe("Co-op");

@@ -160,6 +160,32 @@ function isIdxPlusDisplayFlagOn(v: unknown): boolean {
   return v !== false && v !== "false" && v !== "FALSE";
 }
 
+
+/** CRM-only human label of the live Property.ListingAgreement enum (verified 2026-12-26).
+ * Keep the separate ListingAgreement field raw for criteria and reports; never infer an
+ * exclusive agreement merely because a row came from the RLS feed.
+ */
+const CRM_LISTING_AGREEMENT_LABELS: Readonly<Record<string, string>> = {
+  CoExclusiveAgency: "Co-Exclusive Agency",
+  ExclusiveAgency: "Exclusive Agency",
+  ExclusiveRightToLease: "Exclusive Right to Lease",
+  ExclusiveRightToSell: "Exclusive Right to Sell",
+  ExclusiveRightWithException: "Exclusive Right with Exception",
+  Net: "Net",
+  NonExclusiveAgency: "Non-Exclusive Agency",
+  Open: "Open",
+  Probate: "Probate",
+  PropertyManagement: "Property Management",
+  SellerReserved: "Seller Reserved",
+};
+function listingAgreementLabel(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "Not reported";
+  const value = raw.trim();
+  return Object.prototype.hasOwnProperty.call(CRM_LISTING_AGREEMENT_LABELS, value)
+    ? CRM_LISTING_AGREEMENT_LABELS[value]
+    : "Unrecognized listing agreement";
+}
+
 export function mapDisplayPropertyType(raw: Record<string, unknown>): string {
   const ci = raw.CommonInterest ? String(raw.CommonInterest) : "";
   if (ci === "Condominium") return "Condo";
@@ -418,7 +444,7 @@ export function mapTrestleToCrmListing(
     era,
     buildingName: raw.BuildingName ? String(raw.BuildingName) : null,
     buildingKey: raw.BuildingKeyNumeric != null ? Number(raw.BuildingKeyNumeric) : null,
-    listingType: "Exclusive",
+    listingType: listingAgreementLabel(raw.ListingAgreement),
     lid: String(raw.ListingId || ""),
     // SourceSystemKey is suppressed by Cotality; the Cotality record key is ListingKey.
     wid: raw.ListingKey ? String(raw.ListingKey) : null,

@@ -377,6 +377,64 @@ describe("derived criteria (documented LOCAL semantics)", () => {
 });
 
 describe("REBNY CustomFields — applied by Mallan after retrieval", () => {
+  // Current live Cotality samples (Dec 26): exact new and retained retired raw strings.
+  it("retired saved-search full-time criteria match both current and legacy provider records", () => {
+    const current = customFieldsRecord({ AttendanceType: "DoorpersonFullTime,ConciergeYes" });
+    const legacy = customFieldsRecord({ AttendanceType: "DoormanFullTime" });
+    const partTime = customFieldsRecord({ AttendanceType: "DoorpersonPartTime" });
+    const video = customFieldsRecord({ AttendanceType: "VideoDoorpersonFullTime" });
+    for (const side of ["sale", "rental"]) {
+      const r = withBoxes(side, { AttendanceType: ["DoormanFullTime"] });
+      expect(r.refused).toEqual([]);
+      expect(r.filter).not.toContain("AttendanceType");
+      expect(applyLocalCriteria([current, legacy, partTime, video, {}], r.local)).toEqual([current, legacy]);
+    }
+  });
+
+  it("the CRM Doorman (Any) box includes full-time and part-time, not video or concierge alone", () => {
+    const full = customFieldsRecord({ AttendanceType: "DoorpersonFullTime" });
+    const part = customFieldsRecord({ AttendanceType: "DoorpersonPartTime" });
+    const yes = customFieldsRecord({ AttendanceType: "DoorpersonYes,ConciergeYes" });
+    const retained = customFieldsRecord({ AttendanceType: "DoormanPartTime" });
+    const video = customFieldsRecord({ AttendanceType: "VideoDoorpersonYes" });
+    const concierge = customFieldsRecord({ AttendanceType: "ConciergeFullTime" });
+    const none = customFieldsRecord({ AttendanceType: "None" });
+    const r = withBoxes("sale", { AttendanceType: ["DoormanYes"] });
+    expect(r.refused).toEqual([]);
+    expect(applyLocalCriteria([full, part, yes, retained, video, concierge, none, {}], r.local))
+      .toEqual([full, part, yes, retained]);
+  });
+
+  it("Video Doorman, concierge, lobby and elevator staff choices match only their own role", () => {
+    const video = customFieldsRecord({ AttendanceType: "VideoDoorpersonPartTime" });
+    const legacyVideo = customFieldsRecord({ AttendanceType: "VideoDoormanYes" });
+    const concierge = customFieldsRecord({ AttendanceType: "ConciergeFullTime" });
+    const lobby = customFieldsRecord({ AttendanceType: "LobbyAttendantPartTime" });
+    const elevator = customFieldsRecord({ AttendanceType: "ElevatorAttendanceFullTime" });
+    const door = customFieldsRecord({ AttendanceType: "DoorpersonFullTime" });
+    const rows = [video, legacyVideo, concierge, lobby, elevator, door];
+    for (const [choice, matches] of [
+      ["VideoDoormanYes", [video, legacyVideo]],
+      ["ConciergeYes", [concierge]],
+      ["LobbyAttendantYes", [lobby]],
+      ["ElevatorAttendanceYes", [elevator]],
+    ] as const) {
+      const r = withBoxes("rental", { AttendanceType: [choice] });
+      expect(r.refused).toEqual([]);
+      expect(applyLocalCriteria(rows, r.local)).toEqual(matches);
+    }
+  });
+
+  it("any attendant excludes provider None, unknown strings and missing data; None remains an exact raw fact", () => {
+    const staffed = customFieldsRecord({ AttendanceType: "DoorpersonYes" });
+    const none = customFieldsRecord({ AttendanceType: "None" });
+    const unknown = customFieldsRecord({ AttendanceType: "Unrecognized" });
+    const rows = [staffed, none, unknown, {}];
+    expect(applyLocalCriteria(rows, withBoxes("sale", { AttendanceType: ["Any"] }).local)).toEqual([staffed]);
+    expect(applyLocalCriteria(rows, withBoxes("sale", { AttendanceType: ["None"] }).local)).toEqual([none]);
+    expect(withBoxes("sale", { AttendanceType: ["InventedValue"] }).refused).toHaveLength(1);
+  });
+
   it("AttendanceType is a local criterion, not an OData clause", () => {
     const r = withBoxes("sale", { AttendanceType: ["DoormanFullTime"] });
     expect(r.refused).toEqual([]);
