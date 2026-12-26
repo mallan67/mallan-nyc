@@ -99,6 +99,7 @@ jest.mock('@/lib/cma/engine', () => ({
   // The route also cleans the agent's adjustment rules and lines (Broker Price Opinion, 2026-10-27): real, pure helpers
   resolveRates: jest.requireActual('@/lib/cma/engine').resolveRates,
   cleanManual: jest.requireActual('@/lib/cma/engine').cleanManual,
+  cmaSearchSide: jest.requireActual('@/lib/cma/engine').cmaSearchSide,
 }));
 
 // Market-report generator mock — returns the new shape with ai_meta
