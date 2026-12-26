@@ -68,6 +68,7 @@ beforeAll(async () => {
       win.alert = () => undefined;
       win.confirm = () => true;
       win.scrollTo = () => undefined;
+      win.HTMLElement.prototype.scrollIntoView = () => undefined;
       win.print = () => undefined;
       win.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
       win.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -809,4 +810,184 @@ describe('CMA transaction-side isolation and distinct price criteria', () => {
       w.compClearCriteria(); w.toggleCompSaleRent('sale'); w.toggleSearchType('general');
     }
   });
+});
+
+
+describe('CMA saved subject facts through editable form and rendered report', () => {
+  const storedComp = (side: 'sale' | 'rental') => ({
+    listing_id: 'SYNTH-COMP-' + side, listing_key: 'SYNTH-KEY-' + side,
+    address: '20 Test Avenue', unit: '2A', status: 'CLOSED',
+    list_price: side === 'rental' ? 4100 : 710000,
+    close_price: side === 'rental' ? 4000 : 700000,
+    adjusted_price: side === 'rental' ? 4000 : 700000,
+    bedrooms: 1, bathrooms: 1, living_area: 650, floor: 4, similarity_score: 90,
+    close_date: '2026-11-05', adjustments: [],
+  });
+  const saveResult = (item: Record<string, any>) => ({
+    item, comps: item.comps,
+    valuation: { low: Number(item.price_range_low), estimated: Number(item.estimated_value), high: Number(item.price_range_high) },
+  });
+  const input = (id: string) => d.getElementById(id) as HTMLInputElement;
+  const preview = () => {
+    w.compGenerateReport();
+    w.populateReportPreview();
+    const root = d.getElementById('previewCma')!;
+    return { root, headline: root.querySelector('h3[style*="font-size:22px"]')?.textContent,
+      rentRow: [...root.querySelectorAll('tr')].find(tr => tr.cells[0]?.textContent?.trim() === 'Rent / month')?.cells[1]?.textContent };
+  };
+  const close = () => { w.closeReportPreview(); w.closeReportsModal(); };
+  const reset = () => {
+    close(); w.compClearCriteria(); w.toggleCompSaleRent('sale'); w.toggleSearchType('general');
+  };
+
+  it('round-trips a keyless manual rental subject, including the edited rent, through create, reopen and the actual CMA report', async () => {
+    const origSearch = w.MallanAPI.idx.search, origGet = w.MallanAPI.cma.get, origCreate = w.MallanAPI.cma.create;
+    const records: Record<string, any> = {}, submitted: Record<string, any>[] = [];
+    const comp = storedComp('rental');
+    w.MallanAPI.idx.search = async () => ({ listings: [{
+      id: comp.listing_id, wid: comp.listing_key, address: comp.address, unit: comp.unit, listingCategory: 'rental',
+      status: 'CLOSED', price: comp.list_price, closePrice: comp.close_price, beds: 1, baths: 1, intSqft: 650, floor: 4,
+    }], total: 1 });
+    w.MallanAPI.cma.create = async (body: Record<string, any>) => {
+      submitted.push(JSON.parse(JSON.stringify(body)));
+      const id = 'manual-' + submitted.length;
+      const item = { id, property_address: body.property_address, neighborhood: body.neighborhood, borough: body.borough,
+        subject_details: { ...body }, comps: [comp], estimated_value: 4000, price_range_low: 3800, price_range_high: 4200, created_at: '2026-12-01' };
+      records[id] = item; return saveResult(item);
+    };
+    w.MallanAPI.cma.get = async (id: string) => ({ item: records[id] });
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('rent'); w.compClearCriteria(); w.openCompPage('property');
+      input('compPropertyAddress').value = '10 Test Avenue'; input('compPropertyUnit').value = '3B';
+      (d.querySelector('input[name="compWhere"][value="building"]') as HTMLInputElement).checked = true;
+      input('compSubjectBeds').value = '0'; input('compSubjectBaths').value = '1.5';
+      input('compSubjectSqft').value = '640'; input('compSubjectFloor').value = '3'; input('compSubjectMonthly').value = '3450';
+      w.compSearch('property'); await sleep(50);
+      w.compSaveCma(); await sleep(50);
+      expect(submitted).toHaveLength(1);
+      expect(submitted[0]).toMatchObject({ listing_type: 'rental', subject_rent: 3450, bedrooms: 0, bathrooms: 1.5, living_area: 640, floor: 3, comp_listing_keys: [comp.listing_key] });
+      expect(submitted[0].subject_listing_key).toBeUndefined();
+      expect(submitted[0].monthly_cost).toBeUndefined();
+      expect(preview().headline).toBe('$3,450/mo');
+      close(); w.compClearCriteria();
+      w.compLoadCma('manual-1'); await sleep(50);
+      expect(input('compSubjectMonthly').value).toBe('3450');
+      expect(input('compSubjectBeds').value).toBe('0');
+      expect(input('compSubjectBaths').value).toBe('1.5');
+      const reopened = preview();
+      expect(reopened.headline).toBe('$3,450/mo');
+      expect(reopened.rentRow).toBe('$3,450/mo');
+      expect(reopened.root.querySelector('a[href*="id=CMA-"], a[href*="id=manual-cma-subject"]')).toBeNull();
+      expect(d.getElementById('compSubjectCard')?.textContent).not.toContain('Open listing');
+      close();
+      input('compSubjectMonthly').value = '3575';
+      input('compSubjectMonthly').dispatchEvent(new w.Event('input', { bubbles: true }));
+      w.compSaveCma(); await sleep(50);
+      expect(submitted).toHaveLength(2);
+      expect(submitted[1].subject_rent).toBe(3575);
+      expect(submitted[1].subject_listing_key).toBeUndefined();
+      w.compClearCriteria(); w.compLoadCma('manual-2'); await sleep(50);
+      expect(input('compSubjectMonthly').value).toBe('3575');
+      expect(preview().headline).toBe('$3,575/mo');
+      expect(records['manual-1'].subject_details.subject_rent).toBe(3450);
+    } finally {
+      w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.get = origGet; w.MallanAPI.cma.create = origCreate; reset();
+    }
+  });
+
+  it('retains the reviewed saved subject facts despite a changed live rental and does not substitute the new rent', async () => {
+    const origSearch = w.MallanAPI.idx.search, origGet = w.MallanAPI.cma.get;
+    const item: Record<string, any> = { id: 'linked-rent', property_address: '10 Test Avenue', neighborhood: 'Test Neighborhood', borough: 'Manhattan',
+      subject_details: { listing_type: 'rental', subject_listing_key: 'SYNTH-SUBJECT-KEY', unit: '3B', bedrooms: 0, bathrooms: 1.5,
+        living_area: 640, floor: 3, subject_rent: 3675, monthly_cost: 999, property_type: 'Condominium' },
+      comps: [storedComp('rental')], estimated_value: 4000, price_range_low: 3800, price_range_high: 4200 };
+    const live: Record<string, any> = { id: 'LIVE-SUBJECT', wid: 'SYNTH-SUBJECT-KEY', lid: 'SYNTH-LIVE', address: '10 Test Avenue', unit: '3B',
+      listingCategory: 'rental', status: 'ACTIVE', price: 4900, beds: 2, baths: 2, intSqft: 900, floor: 8, ownership: 'Condominium',
+      neighborhood: 'Current Neighborhood', borough: 'Manhattan' };
+    w.MallanAPI.idx.search = async () => ({ listings: [live], total: 1 });
+    w.MallanAPI.cma.get = async () => ({ item });
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('rent'); w.compClearCriteria();
+      w.compLoadCma('linked-rent'); await sleep(50);
+      expect(input('compSubjectMonthly').value).toBe('3675');
+      expect(input('compSubjectBeds').value).toBe('0');
+      expect(input('compSubjectBaths').value).toBe('1.5');
+      expect(input('compSubjectSqft').value).toBe('640');
+      expect(input('compSubjectFloor').value).toBe('3');
+      const restored = preview();
+      expect(restored.headline).toBe('$3,675/mo');
+      expect(restored.rentRow).toBe('$3,675/mo');
+      expect(restored.root.textContent).toContain('0 BR');
+      expect(restored.root.textContent).toContain('640 SF');
+      close();
+      // A missing saved rent is unknown, not the subsequently observed asking rent.
+      delete item.subject_details.subject_rent;
+      w.compClearCriteria(); w.compLoadCma('linked-rent'); await sleep(50);
+      expect(input('compSubjectMonthly').value).toBe('');
+      expect(preview().headline).toBe('Not reported');
+      close();
+      // Even the street-only report option must honor the verified live address restriction.
+      live.addressDisplayYN = false;
+      w.compClearCriteria(); w.compLoadCma('linked-rent'); await sleep(50);
+      w.compGenerateReport();
+      const full = d.querySelector('input[data-option="fullListingAddress"]') as HTMLInputElement;
+      const street = d.querySelector('input[data-option="streetNameOnly"]') as HTMLInputElement;
+      const priorFull = full.checked, priorStreet = street.checked;
+      try {
+        full.checked = false; street.checked = true; w.syncUIToReportState(); w.populateReportPreview();
+        const text = d.getElementById('previewCma')?.textContent || '';
+        expect(text).toContain('Available Upon Request');
+        expect(text).not.toContain('10 Test Avenue');
+      } finally {
+        full.checked = priorFull; street.checked = priorStreet; w.syncUIToReportState();
+      }
+    } finally {
+      w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.get = origGet; reset();
+    }
+  });
+
+  it('does not reopen on the opposite transaction side or turn a sale carrying cost into rental rent', async () => {
+    const origSearch = w.MallanAPI.idx.search, origGet = w.MallanAPI.cma.get;
+    const item = { id: 'linked-sale', property_address: '10 Test Avenue', borough: 'Manhattan',
+      subject_details: { listing_type: 'sale', subject_listing_key: 'SYNTH-SUBJECT-KEY', unit: '3B', bedrooms: 1, bathrooms: 1,
+        living_area: 650, floor: 3, monthly_cost: 1234, subject_rent: 9876, property_type: 'Condominium' },
+      comps: [storedComp('sale')], estimated_value: 700000, price_range_low: 675000, price_range_high: 725000 };
+    w.MallanAPI.idx.search = async () => ({ listings: [{ id: 'WRONG-SIDE', wid: 'SYNTH-SUBJECT-KEY', listingCategory: 'rental', status: 'ACTIVE', price: 9876 }], total: 1 });
+    w.MallanAPI.cma.get = async () => ({ item });
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('sale'); w.compClearCriteria();
+      w.compLoadCma('linked-sale'); await sleep(50);
+      expect(w.compSide()).toBe('sale');
+      expect(input('compSubjectMonthly').value).toBe('1234');
+      const restored = preview();
+      expect(restored.root.textContent).toContain('$1,234/mo');
+      expect(restored.root.textContent).not.toContain('$9,876');
+      expect(restored.root.querySelector('a[href*="id=WRONG-SIDE"], a[href*="id=CMA-"]')).toBeNull();
+    } finally {
+      w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.get = origGet; reset();
+    }
+  });
+  it('drops an in-flight linked reopen when the agent changes the transaction side', async () => {
+    const origSearch = w.MallanAPI.idx.search, origGet = w.MallanAPI.cma.get;
+    let finishLookup: ((r: unknown) => void) | undefined;
+    const item = { id: 'pending-rent', property_address: '50 Test Avenue',
+      subject_details: { listing_type: 'rental', subject_listing_key: 'STALE-REOPEN-KEY', bedrooms: 1, subject_rent: 3200 },
+      comps: [storedComp('rental')], estimated_value: 4000, price_range_low: 3800, price_range_high: 4200 };
+    w.MallanAPI.idx.search = () => new Promise(resolve => { finishLookup = resolve; });
+    w.MallanAPI.cma.get = async () => ({ item });
+    try {
+      w.toggleSearchType('comparables'); w.toggleCompSaleRent('rent'); w.compClearCriteria();
+      w.compLoadCma('pending-rent'); await sleep(50);
+      expect(finishLookup).toBeDefined();
+      w.toggleCompSaleRent('sale');
+      finishLookup!({ listings: [{ id: 'STALE-REOPEN-ID', wid: 'STALE-REOPEN-KEY', listingCategory: 'rental', status: 'ACTIVE', price: 3200 }], total: 1 });
+      await sleep(50);
+      expect(w.compSide()).toBe('sale');
+      expect(d.getElementById('compPropertyResults')!.style.display).toBe('none');
+      expect(w.listings.some((l: { id: string }) => l.id === 'STALE-REOPEN-ID')).toBe(false);
+    } finally {
+      w.MallanAPI.idx.search = origSearch; w.MallanAPI.cma.get = origGet; reset();
+    }
+  });
+
 });

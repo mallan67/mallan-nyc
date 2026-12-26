@@ -88,6 +88,17 @@ describe("report media prefetch", () => {
     expect(fetched).toHaveLength(0);
   });
 
+
+  test("agent-entered and saved-only CMA subjects never fetch media using synthetic identifiers", async () => {
+    const { ctx, fetched } = loadPrefetch({ format: "cma" });
+    const listings = [{ id: "manual-cma-subject", _manualCmaSubject: true }, { id: "CMA-123", _savedOnlyCmaSubject: true }, { id: "RLS123" }];
+    await ctx.prefetchReportMedia(listings, null);
+    expect(fetched).toHaveLength(1);
+    expect(fetched[0]).toContain("ids=RLS123");
+    expect(fetched[0]).not.toContain("manual-cma-subject");
+    expect(fetched[0]).not.toContain("CMA-123");
+  });
+
   test("whenReportMediaReady runs the output synchronously when nothing is pending, and after the download otherwise", async () => {
     const ready = loadPrefetch({ format: "factSheet", fsCount: "4" });
     let ran = 0;

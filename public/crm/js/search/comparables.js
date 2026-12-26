@@ -643,7 +643,8 @@
             '<div class="text-gray-700 mt-1">' + esc(l.status) + ' · ' + money(rowPrice(l)) + ' · ' + (l.beds || 0) + ' BR / ' + (l.baths || 0) + ' BA' + (l.intSqft ? ' · ' + Number(l.intSqft).toLocaleString() + ' SF' : '') + (l.floor ? ' · floor ' + esc(l.floor) : '') +
             (l.listingCategory !== 'rental' && l.totalMonthly > 0 ? ' · ' + money(l.totalMonthly) + '/mo' : '') + '</div>' +
             '<div class="text-gray-500 mt-1">' + esc(l.neighborhood || '') + (l.borough ? ', ' + esc(l.borough) : '') + (l.ownership ? ' · ' + esc(l.ownership) : '') + (l.buildingName ? ' · ' + esc(l.buildingName) : '') + '</div>' +
-            '<div class="mt-2 flex gap-2"><button onclick="compOpen(\'' + esc(l.id) + '\')" class="text-blue-600 hover:underline">Open listing</button></div></div>';
+            (l._restoredCmaSubject && !l._savedOnlyCmaSubject ? '<div class="text-gray-500 mt-1">Current listing reference; the subject fields below are the saved CMA facts.</div>' : '') +
+            (l._manualCmaSubject || l._savedOnlyCmaSubject ? '' : '<div class="mt-2 flex gap-2"><button onclick="compOpen(\'' + esc(l.id) + '\')" class="text-blue-600 hover:underline">Open listing</button></div>') + '</div>';
     };
     function removeAllTags(tagsId) {
         if (typeof getSelectedNeighborhoods !== 'function' || typeof removeNeighborhoodTag !== 'function') return;
@@ -697,7 +698,8 @@
         if (!page || !_results[page].length) { toast('Run a comparable search first.', 'warning'); return; }
         var comps = selectedRows(page);
         if (!comps.length || comps.some(function (l) { return !sameSide(l); }) || (_subject && !sameSide(_subject))) { toast('Select comparables on this transaction side.', 'warning'); return; }
-        var reportSubject = _subject || (page === 'property' ? manualSubject() : null);
+        // A keyless saved subject is still agent-entered facts, not a provider listing.
+        var reportSubject = _subject && !_subject._manualCmaSubject ? _subject : ((_subject || page === 'property') ? manualSubject() : null);
         var list = (reportSubject ? [reportSubject] : []).concat(comps).slice(0, 250);
         if (typeof reportState !== 'undefined') {
             reportState.cmaSubjectId = reportSubject ? reportSubject.id : null; reportState.cmaValuation = _valuation;
@@ -820,18 +822,23 @@
             if (!toggleCompSaleRent(sd.listing_type === 'rental' ? 'rent' : 'sale')) return;
             var reopenGeneration = _generation, reopenSide = sideCategory(), reopenLookup = _lookupRun;
             if (typeof openCompPage === 'function') openCompPage('property');
-            // The subject as saved; its live record is fetched for the card and "Open listing" when Cotality still has it
+            // The saved subject facts are the valuation's inputs. A matching current provider
+            // record may supply the source link/media, but cannot replace the saved facts.
+            var savedMonthly = num(reopenSide === 'rental' ? sd.subject_rent : sd.monthly_cost);
             var subject = {
                 id: 'CMA-' + it.id, lid: '', wid: sd.subject_listing_key || null, address: it.property_address || '', unit: sd.unit || '',
                 neighborhood: it.neighborhood || '', borough: it.borough || '', beds: sd.bedrooms, baths: sd.bathrooms, intSqft: sd.living_area, floor: sd.floor,
-                ownership: sd.property_type || '', status: '', price: null, listingCategory: sd.listing_type === 'rental' ? 'rental' : 'sale', buildingName: '',
+                ownership: sd.property_type || '', status: sd.subject_listing_key ? 'Saved CMA subject' : 'Agent-entered subject',
+                price: reopenSide === 'rental' ? savedMonthly : null, totalMonthly: reopenSide === 'sale' ? savedMonthly : null,
+                listingCategory: reopenSide, buildingName: '', _manualCmaSubject: !sd.subject_listing_key,
+                _savedOnlyCmaSubject: true, _restoredCmaSubject: true,
             };
             var comps = (it.comps || []).map(rowFromSavedComp);
             var showSaved = function () {
                 if (reopenGeneration !== _generation || reopenSide !== sideCategory() || reopenLookup !== _lookupRun) return;
                 _candidates = [subject]; compUseSubject(subject.id);
-                var savedMonthly = _side === 'rent' ? sd.subject_rent : sd.monthly_cost;
-                if (savedMonthly > 0 && $('compSubjectMonthly')) $('compSubjectMonthly').value = savedMonthly;
+                // Explicitly restore blank as blank; do not substitute a newer asking price.
+                if ($('compSubjectMonthly')) $('compSubjectMonthly').value = savedMonthly > 0 ? String(savedMonthly) : '';
                 _results.property = comps; _selected.property = {}; comps.forEach(function (l) { _selected.property[l.id] = true; });
                 _sort.property = null; _lastPage = 'property'; _lastCmaId = it.id;
                 _valuation = it.estimated_value != null ? { estimated: Number(it.estimated_value), low: Number(it.price_range_low), high: Number(it.price_range_high) } : null;
@@ -858,8 +865,21 @@
             };
             if (subject.wid && subject.address) {
                 MallanAPI.idx.search({ type: reopenSide, address: subject.address, unit: subject.unit || undefined, status: '*', limit: 25 }).then(function (r) {
-                    var live = ((r && r.listings) || []).filter(function (l) { return String(l.wid) === String(subject.wid); })[0];
-                    if (live) subject = live;
+                    if (reopenGeneration !== _generation || reopenSide !== sideCategory() || reopenLookup !== _lookupRun) return;
+                    var live = ((r && r.listings) || []).filter(function (l) {
+                        return l.listingCategory === reopenSide && String(l.wid) === String(subject.wid);
+                    })[0];
+                    if (live) {
+                        // Keep the verified current listing identity and rights/media for navigation.
+                        // Preserve every persisted fact used to value this CMA, even zero beds.
+                        if (typeof listings !== 'undefined' && Array.isArray(listings) && !listings.some(function (l) { return l.id === live.id; })) listings.push(live);
+                        subject = Object.assign({}, live, {
+                            address: subject.address, unit: subject.unit, neighborhood: subject.neighborhood, borough: subject.borough,
+                            beds: subject.beds, baths: subject.baths, intSqft: subject.intSqft, floor: subject.floor,
+                            ownership: subject.ownership, totalMonthly: subject.totalMonthly,
+                            _manualCmaSubject: false, _savedOnlyCmaSubject: false, _restoredCmaSubject: true,
+                        });
+                    }
                 }).catch(function () { /* the saved facts are shown */ }).then(showSaved);
             } else showSaved();
         }).catch(function (err) { toast('CMA #' + id + ' could not be opened: ' + (err && err.message), 'error'); });

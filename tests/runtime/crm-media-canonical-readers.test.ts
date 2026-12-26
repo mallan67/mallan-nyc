@@ -383,16 +383,35 @@ interface GridMediaItem {
   isPrimary: boolean;
 }
 
+// Sale/untyped My Listings first reads only authorized local link identities;
+// the separate capped grid read must still compose the same full media rows.
+function mockGridRows(rows: Record<string, unknown>[]) {
+  listingFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce(rows);
+}
+
+function gridPageArgs() {
+  expect(listingFindMany).toHaveBeenCalledTimes(2);
+  const identity = listingFindMany.mock.calls[0][0];
+  expect(identity.select).toEqual({ listing_id: true, raw_data: true });
+  expect(identity.where.AND[1]).toMatchObject({ mls_id: null, listing_id: { startsWith: 'SL-' } });
+  const page = listingFindMany.mock.calls[1][0];
+  expect(page.take).toBe(50);
+  expect(identity.where.AND[0]).toEqual(page.where);
+  expect(listingCount).toHaveBeenCalledWith({ where: page.where });
+  return page;
+}
+
 async function gridMedia(
   media: MediaFixture,
   over: Record<string, unknown> = {},
 ): Promise<GridMediaItem[]> {
-  listingFindMany.mockResolvedValueOnce([gridListing(media, over)]);
+  mockGridRows([gridListing(media, over)]);
   listingCount.mockResolvedValueOnce(1);
   const res = await crmListingsGET(gridRequest('?limit=50'));
   expect(res.status).toBe(200);
   const body = (await res.json()) as { listings: { media: GridMediaItem[] }[] };
   expect(body.listings).toHaveLength(1);
+  gridPageArgs();
   return body.listings[0].media;
 }
 
@@ -442,7 +461,7 @@ describe('/api/crm/listings — the grid media array reads the canonical composi
   });
 
   it('the grid response contract is unchanged and leaks no query-only fields', async () => {
-    listingFindMany.mockResolvedValueOnce([
+    mockGridRows([
       gridListing({ listing_media: [activeRow()], count: 1, legacy: [] }),
     ]);
     listingCount.mockResolvedValueOnce(1);
@@ -454,6 +473,7 @@ describe('/api/crm/listings — the grid media array reads the canonical composi
       offset: number;
     };
     expect(Object.keys(body).sort()).toEqual(['limit', 'listings', 'offset', 'total']);
+    gridPageArgs();
     const row = body.listings[0];
     // `listing_media` / `_count` are QUERY inputs — they must never reach the client.
     expect(row).not.toHaveProperty('listing_media');
@@ -465,14 +485,15 @@ describe('/api/crm/listings — the grid media array reads the canonical composi
     expect(row.list_price).toBe('1250000');
     expect(row.living_area).toBe('1100');
     expect(row.listing_id).toBe('SL-0011');
+    expect(row.linked_rls_id).toBeNull();
     expect(Array.isArray(row.media)).toBe(true);
   });
 
   it('ownership enforcement still scopes a non-broker to their own listings', async () => {
-    listingFindMany.mockResolvedValueOnce([]);
+    mockGridRows([]);
     listingCount.mockResolvedValueOnce(0);
     await crmListingsGET(gridRequest());
-    const where = listingFindMany.mock.calls[0][0].where as Record<string, unknown>;
+    const where = gridPageArgs().where as Record<string, unknown>;
     // 2026-10-27: the agent scope is the second AND branch — assignment (agent_id) or the
     // agent's REBNY member id on the list / co-list side — applied inside the Mallan-own set.
     const and = where.AND as Array<{ OR: Array<Record<string, unknown>> }>;
@@ -487,10 +508,10 @@ describe('/api/crm/listings — the grid media array reads the canonical composi
     // meaningless unless the query actually supplies an all-status count
     // alongside an active-only row set. The behavioral tests above cannot
     // distinguish "count selected" from "count happened to be right".
-    listingFindMany.mockResolvedValueOnce([]);
+    mockGridRows([]);
     listingCount.mockResolvedValueOnce(0);
     await crmListingsGET(gridRequest());
-    const select = listingFindMany.mock.calls[0][0].select as Record<string, unknown>;
+    const select = gridPageArgs().select as Record<string, unknown>;
     expect(select.listing_media).toMatchObject({ where: { status: 'active' } });
     expect(select._count).toEqual({ select: { listing_media: true } });
   });
