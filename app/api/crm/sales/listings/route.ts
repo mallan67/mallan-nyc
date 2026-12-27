@@ -18,6 +18,8 @@ export async function GET(req: NextRequest) {
 
   const where: Record<string, unknown> = {
     listing_type: "sale",
+    listing_id: { startsWith: "SL-" },
+    mls_id: null,
   };
 
   if (auth.role !== "BROKER") {
@@ -29,6 +31,7 @@ export async function GET(req: NextRequest) {
     orderBy: { updated_at: "desc" },
     take: 200,
     include: {
+      owner_client: { select: { id: true, agent_id: true, first_name: true, last_name: true } },
       _count: {
         select: {
           showings: true,
@@ -41,19 +44,8 @@ export async function GET(req: NextRequest) {
     },
   });
 
-  // Look up seller names for these listings
-  const listingIds = listings.map((l) => l.listing_id);
-  const sellerLeads = listingIds.length > 0
-    ? await prisma.lead.findMany({
-        where: { active_sale_listing_id: { in: listingIds } },
-        select: { active_sale_listing_id: true, first_name: true, last_name: true },
-      })
-    : [];
-  const sellerMap = new Map(
-    sellerLeads.map((s) => [s.active_sale_listing_id!, `${s.first_name} ${s.last_name}`.trim()])
-  );
-
-  const enriched = listings.map((l) => {
+  const enriched = listings.map(({ owner_client, ...l }) => {
+    const owner = owner_client && (auth.role === "BROKER" || owner_client.agent_id === auth.userId) ? owner_client : null;
     const addr = typeof l.address === "object" && l.address !== null
       ? (l.address as Record<string, string>).UnparsedAddress || (l.address as Record<string, string>).full || ""
       : String(l.address || "");
@@ -80,7 +72,8 @@ export async function GET(req: NextRequest) {
       dom,
       showings_count: l._count?.showings || 0,
       inquiries_count: l._count?.inquiries || 0,
-      seller_name: sellerMap.get(l.listing_id) || "",
+      seller_name: owner ? `${owner.first_name} ${owner.last_name}`.trim() : "",
+      owner_client_id: l.owner_client_id?.toString() ?? null,
     };
   });
 

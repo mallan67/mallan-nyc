@@ -13152,8 +13152,8 @@ var MallanAPI = (function () {
       return _fetch('/api/crm/listings' + query);
     },
 
-    get: function (id) {
-      return _fetch('/api/crm/listings/' + encodeURIComponent(id));
+    get: function (id, options) {
+      return _fetch('/api/crm/listings/' + encodeURIComponent(id) + (options && options.view === 'workspace' ? '?view=workspace' : ''));
     },
 
     create: function (data) {
@@ -13228,6 +13228,7 @@ var MallanAPI = (function () {
     list: function (params) {
       params = params || {};
       var qs = [];
+      if (params.search) qs.push('search=' + encodeURIComponent(params.search));
       if (params.status) qs.push('status=' + encodeURIComponent(params.status));
       if (params.limit) qs.push('limit=' + params.limit);
       if (params.offset) qs.push('offset=' + params.offset);
@@ -13425,6 +13426,7 @@ var MallanAPI = (function () {
     list: function (params) {
       params = params || {};
       var qs = [];
+      if (params.listing_id) qs.push('listing_id=' + encodeURIComponent(params.listing_id));
       if (params.status) qs.push('status=' + encodeURIComponent(params.status));
       if (params.date_from) qs.push('date_from=' + encodeURIComponent(params.date_from));
       if (params.date_to) qs.push('date_to=' + encodeURIComponent(params.date_to));
@@ -39825,7 +39827,9 @@ document.addEventListener('DOMContentLoaded', function() {
       fields: fields,
       previewHtml: '',
       listingSummary: null,
-      recipients: [],
+      recipients: [], candidates: [], uploaded: [], selected: Object.create(null),
+      source: null, offset: 0, hasMore: false, unsupported: 0, maxRecipients: 250,
+      reviewKey: null, liveEnabled: false, testAddress: null,
       counts: null,
       sendResult: null,
       busy: false,
@@ -40011,6 +40015,9 @@ document.addEventListener('DOMContentLoaded', function() {
         campaign.campaignStyle = campaign.listingSummary.campaign_style || campaign.campaignStyle;
       }
       campaign.previewHtml = data.html || '';
+      campaign.maxRecipients = data.max_recipients || 250;
+      campaign.liveEnabled = !!data.live_enabled;
+      campaign.testAddress = data.test_address || null;
       if (nextStep === 2 && campaign.previewHtml) campaign.step = 2;
       render();
     }).catch(function (e) {
@@ -40025,95 +40032,115 @@ document.addEventListener('DOMContentLoaded', function() {
   window._lcGoRecipients = function () { loadPreview(2); };
 
   // ─── Step 2: recipients upload + review ───────────────────────────────────
-  function renderRecipients() {
-    var c = state.counts;
-    return errorBanner() +
-      '<div class="text-xs text-gray-600 mb-2">Upload a CSV or XLSX with an <b>email</b> column (optional name column). ' +
-        'Duplicates, invalid rows, and unsubscribed contacts are removed automatically.</div>' +
-      '<input type="file" id="lcFile" accept=".csv,.tsv,.txt,.xlsx" class="text-xs mb-2">' +
-      '<button onclick="window._lcUpload()" class="ml-2 px-3 py-1.5 bg-gray-800 text-white rounded text-xs"><i class="fas fa-upload mr-1"></i>Upload &amp; review</button>' +
-      (c ? countsTable(c) : '') +
-      '<div class="flex justify-between mt-4 pt-3 border-t">' +
-        '<button onclick="window._lcBack(1)" class="px-3 py-2 bg-gray-100 rounded text-xs"><i class="fas fa-arrow-left mr-1"></i>Back</button>' +
-        '<button onclick="window._lcGoReview()" ' + (c && c.deliverable > 0 ? '' : 'disabled') +
-          ' class="px-4 py-2 bg-amber-600 text-white rounded text-xs font-semibold disabled:opacity-40">Next: Review &amp; Send <i class="fas fa-arrow-right ml-1"></i></button>' +
-      '</div>';
-  }
-
+  function selectedRecipients() { return Object.keys(state.selected).map(function(k) { return state.selected[k]; }); }
   function countsTable(c) {
-    var rows = [
-      ['Rows received', c.received], ['Valid', c.valid], ['Duplicates removed', c.duplicate],
-      ['Invalid removed', c.invalid], ['Missing email', c.missing || 0],
-      ['Unsubscribed (suppressed)', c.suppressed], ['Deliverable', c.deliverable],
-    ];
-    return '<table class="mt-3 text-xs border rounded w-full max-w-sm"><tbody>' +
-      rows.map(function (r, i) {
-        var strong = r[0] === 'Deliverable';
-        return '<tr class="' + (i % 2 ? 'bg-gray-50' : '') + (strong ? ' font-bold text-green-700' : '') + '">' +
-          '<td class="px-3 py-1 border-r">' + esc(r[0]) + '</td><td class="px-3 py-1 text-right">' + Number(r[1]) + '</td></tr>';
-      }).join('') + '</tbody></table>';
+    var rows = [['Rows reviewed', c.received == null ? c.total : c.received], ['Valid', c.valid],
+      ['Duplicate rows removed', c.duplicate], ['Invalid / missing', (c.invalid || 0) + (c.missing || 0)],
+      ['Held by outreach approval', c.held || 0], ['Unsubscribed', c.suppressed],
+      ['Eligible after review', c.deliverable]];
+    return '<div class="mt-2 text-xs flex flex-wrap gap-3">' + rows.filter(function(r){return r[1] != null;}).map(function(r){
+      return '<span>' + esc(r[0]) + ': <b>' + Number(r[1]) + '</b></span>'; }).join('') + '</div>';
   }
-
-  window._lcUpload = function () {
-    var input = document.getElementById('lcFile');
-    if (!input || !input.files || !input.files[0]) { state.error = 'Choose a file first.'; render(); return; }
-    var fd = new FormData(); fd.append('file', input.files[0]);
-    state.error = '';
-    postForm('/api/crm/listing-campaigns/recipients', fd).then(function (data) {
-      state.recipients = data.recipients || [];
-      state.counts = data.counts || null;
-      render();
-    }).catch(function (e) { state.error = e.message; render(); });
-  };
-
-  window._lcBack = function (step) { state.step = step; state.error = ''; render(); };
-  window._lcGoReview = function () { state.step = 3; state.error = ''; render(); };
-
-  // ─── Step 3: review + send ────────────────────────────────────────────────
-  function renderReview() {
-    var c = state.counts || { deliverable: 0 };
-    var r = state.sendResult;
+  function renderRecipients() {
+    var c = state.counts, n = selectedRecipients().length, busy = state.busy ? ' disabled' : '';
     return errorBanner() +
-      '<div class="px-4 py-3 rounded bg-amber-50 border border-amber-200 text-sm mb-3">' +
-        'This campaign will be sent to <b class="text-lg text-amber-700">' + Number(c.deliverable) + '</b> deliverable recipient(s) ' +
-        'for listing <b>' + esc(state.listingId) + '</b>.</div>' +
-      (r ? '<div class="px-4 py-3 rounded bg-gray-50 border text-xs mb-3">' +
-            '<b>Result (' + esc(r.mode) + '):</b> sent ' + r.result.sent + ' · failed ' + r.result.failed + ' · skipped ' + r.result.skipped +
-            (r.campaign_id ? '<div class="text-gray-400 mt-1">campaign_id: ' + esc(r.campaign_id) + '</div>' : '') + '</div>' : '') +
-      '<div class="flex flex-wrap gap-2 items-center">' +
-        '<button onclick="window._lcSend(\'dry_run\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"><i class="fas fa-vial mr-1"></i>Dry run (no delivery)</button>' +
-        '<div class="flex items-center gap-1">' +
-          '<input id="lcTestList" class="border rounded px-2 py-1 text-xs" placeholder="test@ (comma-separated)">' +
-          '<button onclick="window._lcSend(\'test\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"><i class="fas fa-flask mr-1"></i>Send test</button>' +
-        '</div>' +
-        '<button onclick="window._lcSend(\'live\')" class="px-3 py-2 bg-red-600 text-white rounded text-xs"><i class="fas fa-paper-plane mr-1"></i>Send live</button>' +
-      '</div>' +
-      '<div class="text-[11px] text-gray-400 mt-2">Live sending is disabled until an administrator enables it (CAMPAIGN_LIVE_SEND_ENABLED). Use Dry run / Send test meanwhile.</div>' +
-      '<div class="flex justify-between mt-4 pt-3 border-t">' +
-        '<button onclick="window._lcBack(2)" class="px-3 py-2 bg-gray-100 rounded text-xs"><i class="fas fa-arrow-left mr-1"></i>Back</button>' +
-        '<button onclick="closeListingCampaign()" class="px-3 py-2 bg-gray-100 rounded text-xs">Done</button>' +
-      '</div>';
+      '<div class="space-y-3"><div><p class="text-sm font-semibold mb-2">Choose the audience for this listing</p>' +
+      '<div class="flex flex-wrap gap-2"><button onclick="window._lcAudience(\'crm\',0)" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + busy + '>Select existing CRM clients</button>' +
+      '<button onclick="window._lcAudience(\'saved_search\',0)" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + busy + '>Match saved searches</button></div></div>' +
+      '<div class="border-t pt-3"><p class="text-xs text-gray-600">Or import a vetted CSV / XLSX audience (email, optional name; outreach HOLD rows are excluded).</p>' +
+      '<input type="file" id="lcFile" accept=".csv,.tsv,.txt,.xlsx" class="text-xs mt-2">' +
+      '<button onclick="window._lcUpload()" class="ml-2 px-3 py-1.5 bg-gray-800 text-white rounded text-xs"' + busy + '>Upload &amp; review</button></div>' +
+      (c ? countsTable(c) : '') +
+      (state.unsupported ? '<p class="text-xs text-amber-700">' + state.unsupported + ' saved searches on this page could not be safely matched; their clients were not included.</p>' : '') +
+      (state.source ? '<div class="border rounded p-3"><div class="flex items-center justify-between gap-2 mb-2"><b class="text-xs">Selected: ' + n + ' / ' + state.maxRecipients + ' per run</b>' +
+        '<div class="flex gap-2"><button class="text-xs text-blue-700" onclick="window._lcSelectPage(true)">Select this page</button><button class="text-xs text-blue-700" onclick="window._lcClearSelection()">Clear selection</button></div></div>' +
+        '<div class="max-h-56 overflow-auto space-y-1">' + (state.candidates.length ? state.candidates.map(function(r,i) {
+          return '<label class="flex items-center gap-2 text-xs py-1 border-b"><input type="checkbox" onchange="window._lcToggle(' + i + ',this.checked)"' +
+            (state.selected[r.email] ? ' checked' : '') + '><span>' + esc(r.name) + ' · ' + esc(r.email) + '</span></label>';
+        }).join('') : '<p class="text-xs">No eligible recipients on this page.</p>') + '</div>' +
+        '<div class="flex justify-between mt-2"><button class="text-xs text-blue-700" onclick="window._lcPage(-1)"' + (state.offset ? busy : ' disabled') + '>Previous</button>' +
+        '<button class="text-xs text-blue-700" onclick="window._lcPage(1)"' + (state.hasMore ? busy : ' disabled') + '>Next page</button></div></div>' : '') +
+      (state.busy ? '<p class="text-xs">Checking recipients…</p>' : '') +
+      (n > state.maxRecipients ? '<p class="text-xs text-red-700">Select no more than ' + state.maxRecipients + ' recipients for one reviewed send.</p>' : '') +
+      '<div class="flex justify-between mt-4 pt-3 border-t"><button onclick="window._lcBack(1)" class="px-3 py-2 bg-gray-100 rounded text-xs">Back</button>' +
+      '<button onclick="window._lcGoReview()"' + (n > 0 && n <= state.maxRecipients && !state.busy ? '' : ' disabled') +
+      ' class="px-4 py-2 bg-amber-600 text-white rounded text-xs font-semibold disabled:opacity-40">Review selected recipients</button></div></div>';
   }
-
-  window._lcSend = function (mode) {
-    if (state.busy) return;
-    var body = bodyFromFields(mode);
-    body.recipients = state.recipients;
-    if (mode === 'test') {
-      var listEl = document.getElementById('lcTestList');
-      body.testAllowlist = (listEl && listEl.value ? listEl.value : '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-    }
-    if (mode === 'live') {
-      body.confirmedCount = state.counts ? state.counts.deliverable : 0;
-      if (!confirm('Send LIVE to ' + body.confirmedCount + ' recipients? This cannot be undone.')) return;
-    }
-    state.busy = true; state.error = '';
-    postJson('/api/crm/listing-campaigns', body).then(function (data) {
-      state.busy = false; state.sendResult = data;
-      if (data.counts) state.counts = data.counts;
-      render();
-    }).catch(function (e) { state.busy = false; state.error = e.message; render(); });
+  function setAudience(data, source, offset) {
+    if (state.source !== source) state.selected = Object.create(null);
+    state.source = source; state.counts = data.counts || null; state.unsupported = data.unsupported || 0;
+    state.offset = offset || 0;
+    if (source === 'upload') {
+      state.uploaded = data.recipients || [];
+      state.candidates = state.uploaded.slice(0,100); state.hasMore = state.uploaded.length > 100;
+      state.selected = Object.create(null);
+      if (state.uploaded.length <= state.maxRecipients) state.uploaded.forEach(function(r){ state.selected[r.email] = r; });
+    } else { state.candidates = data.recipients || []; state.hasMore = !!data.hasMore; }
+  }
+  window._lcToggle = function(i,checked) { if (!state || state.busy) return; var r=state.candidates[i]; if (!r) return; if (checked) state.selected[r.email]=r; else delete state.selected[r.email]; render(); };
+  window._lcSelectPage = function() { if (!state || state.busy) return; state.candidates.forEach(function(r){state.selected[r.email]=r;}); render(); };
+  window._lcClearSelection = function() { if (!state || state.busy) return; state.selected=Object.create(null); render(); };
+  window._lcAudience = function(source,offset) {
+    if (!state || state.busy) return;
+    var current=state; state.busy=true; state.error=''; render();
+    postJson('/api/crm/listing-campaigns/recipients',{ listing_id:state.listingId,source:source,offset:offset }).then(function(data){
+      if(state!==current)return; setAudience(data,source,offset); state.busy=false; render();
+    }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;render();});
   };
+  window._lcPage = function(dir) {
+    if (!state || state.busy) return; var offset=Math.max(0,state.offset+dir*100);
+    if (state.source === 'upload') {state.offset=offset;state.candidates=state.uploaded.slice(offset,offset+100);state.hasMore=offset+100<state.uploaded.length;render();}
+    else window._lcAudience(state.source,offset);
+  };
+  window._lcUpload = function() {
+    if (!state || state.busy) return;
+    var input=document.getElementById('lcFile');
+    if(!input || !input.files || !input.files[0]){state.error='Choose a file first.';render();return;}
+    var fd=new FormData();fd.append('file',input.files[0]);fd.append('listing_id',state.listingId);
+    var current=state;state.busy=true;state.error='';render();
+    postForm('/api/crm/listing-campaigns/recipients',fd).then(function(data){
+      if(state!==current)return;setAudience(data,'upload',0);state.busy=false;render();
+    }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;render();});
+  };
+  window._lcBack = function(step) { if(!state || state.busy)return;state.step=step;state.error='';state.reviewKey=null;render(); };
+  window._lcGoReview = function() {
+    if(!state || state.busy)return;
+    var rec=selectedRecipients(); if(!rec.length || rec.length>state.maxRecipients)return;
+    var current=state,body=bodyFromFields('preview');body.recipients=rec;body.audience_source=state.source;
+    state.busy=true;state.error='';render();
+    postJson('/api/crm/listing-campaigns',body).then(function(data){
+      if(state!==current)return;
+      state.busy=false;state.recipients=data.review_recipients || [];state.counts=data.counts;
+      state.reviewKey=data.review_key;state.previewHtml=data.html || '';state.liveEnabled=!!data.live_enabled;
+      state.testAddress=data.test_address || null;state.sendResult=null;state.step=3;render();
+    }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;render();});
+  };
+  function renderReview() {
+    var c=state.counts || {},r=state.sendResult,disabled=state.busy || !state.reviewKey || !state.recipients.length;
+    return errorBanner() + '<div class="space-y-3"><p class="text-sm"><b>' + state.recipients.length + ' reviewed eligible recipients</b> · ' + esc(state.listingId) + '</p>' +
+      '<div class="max-h-28 overflow-auto border rounded p-2 text-xs">' + state.recipients.map(function(x){return '<p>'+esc(x.name)+' · '+esc(x.email)+'</p>';}).join('') + '</div>' +
+      '<iframe title="Reviewed email" sandbox="" class="w-full h-64 border rounded" srcdoc="' + esc(state.previewHtml) + '"></iframe>' +
+      (r ? '<div class="p-3 rounded bg-gray-50 border text-xs"><b>' + esc(r.mode) + ' result:</b> ' + r.result.sent + ' submitted · ' + r.result.failed + ' failed · ' + r.result.skipped + ' skipped. Submission is not inbox delivery.' +
+       (r.mode === 'test' ? ' Test activity is excluded from owner marketing reports.' : '') + '</div>' : '') +
+      '<div class="flex flex-wrap gap-2 items-center"><button onclick="window._lcSend(\'dry_run\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + (disabled?' disabled':'') + '>Dry run (no delivery)</button>' +
+      '<button onclick="window._lcSend(\'test\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + (disabled || !state.testAddress?' disabled':'') + '>Test to ' + esc(state.testAddress || 'my email') + '</button>' +
+      '<button onclick="window._lcSend(\'live\')" class="px-3 py-2 bg-red-600 text-white rounded text-xs disabled:opacity-40"' + (disabled || !state.liveEnabled || (r && r.mode==='live')?' disabled':'') + '>Send reviewed eblast</button></div>' +
+      (!state.liveEnabled?'<p class="text-xs text-amber-800">Live sending is disabled in this environment. No live email will be submitted.</p>':'') +
+      (state.busy?'<p class="text-xs">Waiting for the recorded send outcome… Do not start another run.</p>':'') +
+      '<div class="flex justify-between pt-3 border-t"><button onclick="window._lcBack(2)" class="px-3 py-2 bg-gray-100 rounded text-xs">Back</button><button onclick="closeListingCampaign()" class="px-3 py-2 bg-gray-100 rounded text-xs">Done</button></div></div>';
+  }
+  window._lcSend = function(mode) {
+    if(!state || state.busy || !state.reviewKey || !state.recipients.length)return;
+    if(mode==='live' && (!state.liveEnabled || !confirm('Submit this exact reviewed eblast to '+state.recipients.length+' recipients?')))return;
+    if(mode==='test' && (!state.testAddress || !confirm('Send one test to '+state.testAddress+'?')))return;
+    var current=state,body=bodyFromFields(mode);body.recipients=state.recipients;body.audience_source=state.source;
+    body.review_key=state.reviewKey;body.confirmedCount=state.recipients.length;state.busy=true;state.error='';render();
+    postJson('/api/crm/listing-campaigns',body).then(function(data){
+      if(state!==current)return;state.busy=false;state.sendResult=data;if(mode==='live')state.reviewKey=null;render();
+      if(mode==='live' && typeof Workspace !== 'undefined' && document.getElementById('listingMarketingWork')) Workspace.switchListingTab('sent');
+    }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;if(mode==='live')state.reviewKey=null;render();});
+  };
+
 })();
 
 </script>

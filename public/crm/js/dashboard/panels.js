@@ -5502,18 +5502,9 @@ var Panels = (function () {
   // ─── Company Listings ──────────────────────────────────────────────────
   var _companyListingsState = { view: 'all', sortKey: 'address', sortAsc: true };
 
-  function companyListings() {
-    CRM.setPanelTitle('Company Listings');
-    var c = _container(); c.innerHTML = UI.loading();
-    _clearListingModel();
-
-    _loadListingModel().then(function (model) {
-      _companyListingsState.model = model;
-      _renderCompanyListings(c, model);
-    }).catch(function () {
-      c.innerHTML = UI.emptyState('fa-building', 'Unable to load listings');
-    });
-  }
+  // Historical Company Listings route and My Listings use the same authorized
+  // inventory (broker sees the firm, agents their own). Keep one worklist.
+  function companyListings() { return myListings(); }
 
   function _renderCompanyListings(c, model) {
     var listings = model.listings;
@@ -9281,7 +9272,7 @@ var Panels = (function () {
   var _myListingsStatus = 'all';
 
   function myListings() {
-    CRM.setPanelTitle('My Listings');
+    CRM.setPanelTitle('Listings');
     var c = _container(); c.innerHTML = UI.loading();
 
     // The API caps each page at 200. Complete the authorized list before merging history.
@@ -9305,7 +9296,7 @@ var Panels = (function () {
       dbListings.forEach(function (l) {
         // Internal DB ids and RLS ListingIds are distinct namespaces. The verified
         // provider link of a local listing also identifies its returned history.
-        var ids = [l.listing_id, l.linked_rls_id, /^RLS\d+$/i.test(String(l.mls_id || '')) ? l.mls_id : null].filter(Boolean).map(function(x) { return String(x).toUpperCase(); });
+        var ids = [l.listing_id, l.linked_rls_id].filter(Boolean).map(function(x) { return String(x).toUpperCase(); });
         if (ids.some(function(id) { return seenIds[id]; })) return;
         ids.forEach(function(id) { seenIds[id] = true; });
         _myListingsData.push(l);
@@ -9576,10 +9567,11 @@ var Panels = (function () {
             (l._fromPastDeals
               ? '<button class="btn btn-sm btn-outline" onclick="Panels._editPastDeal(\'' + E(l._pastDealId || l.id) + '\')" title="Edit Past Deal"><i class="fas fa-edit"></i></button>' +
                 '<button class="btn btn-sm btn-outline text-red-500 hover:text-red-700" onclick="Panels._deletePastDeal(\'' + E(l._pastDealId || l.id) + '\')" title="Delete Past Deal"><i class="fas fa-trash"></i></button>'
-              : '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(l.listing_id || lid) + '\')" title="Create a listing email campaign"><i class="fas fa-paper-plane mr-1"></i>' + (l._isRental ? 'Eblast Rental' : 'Eblast Sale') + '</button>' +
-                (!l.mls_id ? '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + (l._isRental ? 'rental' : 'sale') + '-listing?id=' + E(lid) + '\',\'_blank\')" title="Edit Listing"><i class="fas fa-edit"></i></button>' +
-                '<button class="btn btn-sm btn-outline" onclick="Panels._addOpenHouse(\'' + E(lid) + '\',\'' + E(addr) + '\')" title="Add Open House"><i class="fas fa-door-open"></i></button>' : '<span class="text-xs text-gray-500 self-center">RLS return copy</span>') +
-                (!l.mls_id ? '<button class="btn btn-sm btn-outline text-red-500 hover:text-red-700" onclick="Panels._deleteListing(\'' + E(lid) + '\',\'' + E(addr) + '\')" title="Withdraw Listing"><i class="fas fa-trash"></i></button>' : '')) +
+              : '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/workspace/listing/' + E(l.listing_id || lid) + '/overview\')">Open listing</button>' +
+                (l.workspace_capabilities && l.workspace_capabilities.mayManageMallanLocalListing && !/closed|sold|leased|withdrawn|cancelled|expired/i.test(l.status || '') ?
+                  '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(l.listing_id || lid) + '\')"><i class="fas fa-paper-plane mr-1"></i>Eblast</button>' : '') +
+                (l.workspace_capabilities && l.workspace_capabilities.sourceClass === 'mallan-rls-return-copy' ?
+                  '<span class="text-xs text-amber-800 self-center">RLS return · review link</span>' : '')) +
           '</div></td>' +
         '</tr>';
       });

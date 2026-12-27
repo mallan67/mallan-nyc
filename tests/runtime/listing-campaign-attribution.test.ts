@@ -8,7 +8,7 @@
  * data-provider sentence. The first version of this test mocked the DTO builder, and so could not see it.
  *
  * Now the REAL route, the REAL public DTO builder and the REAL template run; only Prisma, auth, the mail service and the Fair Housing scanner are mocked. The attribution is decided from the
- * listing id and `rls_eligible` (lib/listings/mallan-source-identity.ts), never from `agent_id` or `owner_client_id`, which the route no longer selects at all.
+ * listing id and `rls_eligible` (lib/listings/mallan-source-identity.ts), never from association. The route selects agent_id solely for staff authorization and removes it from public DTO input.
  */
 const mockFindUnique = jest.fn<Promise<unknown>, [unknown]>();
 
@@ -23,7 +23,7 @@ jest.mock('@/lib/prisma', () => ({
 }));
 // the recipient-list helper loads a spreadsheet reader at import; a preview with no recipients never calls it
 jest.mock('exceljs', () => ({ __esModule: true, default: {} }), { virtual: true });
-jest.mock('@/lib/auth', () => ({ __esModule: true, requireAgentOrBroker: async () => ({ userId: 1, userType: 'broker' }), isAuthError: () => false }));
+jest.mock('@/lib/auth', () => ({ __esModule: true, requireAgentOrBroker: async () => ({ userId: 1n, userType: 'agent', role: 'BROKER' }), isAuthError: () => false }));
 jest.mock('@/lib/auth/readonly-guard', () => ({ __esModule: true, assertWriteAllowed: () => null }));
 jest.mock('@/lib/email/sendgrid', () => ({ __esModule: true, sendEmail: jest.fn(async () => ({ success: true })) }));
 jest.mock('@/lib/compliance/rls-enforcement', () => ({ __esModule: true, scanRecordForFairHousing: () => [] }));
@@ -73,10 +73,10 @@ describe('POST /api/crm/listing-campaigns (preview): the listing\'s own attribut
     expect(html).toContain(SENTENCE);
   });
 
-  it('does not ask Prisma for agent_id or owner_client_id (the DTO would read them as ownership)', async () => {
+  it('loads association for authorization, not owner identity or public attribution', async () => {
     await preview(row({}));
     const select = (mockFindUnique.mock.calls[0][0] as { select: Record<string, unknown> }).select;
-    expect(select).not.toHaveProperty('agent_id');
+    expect(select.agent_id).toBe(true);
     expect(select).not.toHaveProperty('owner_client_id');
     expect(select.list_office_name).toBe(true);
     expect(select.rls_eligible).toBe(true);

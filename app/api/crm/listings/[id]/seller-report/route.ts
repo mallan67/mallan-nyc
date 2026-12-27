@@ -14,7 +14,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAgentOrBroker, isAuthError } from "@/lib/auth";
-import { loadSellerReport } from "@/lib/seller-report/load-report";
+import { loadSellerReport, loadListingMarketingWork } from "@/lib/seller-report/load-report";
+import { ownerReportPreview, type ReportRecipient } from "@/lib/seller-report/owner-summary";
+import { assertLeadAccess } from "@/lib/crm/access";
 import { listingCapabilities, CAPABILITY_DENIED } from "@/lib/auth/listing-capabilities";
 
 export const dynamic = "force-dynamic";
@@ -26,10 +28,10 @@ type RouteParams = { params: Promise<{ id: string }> };
  * Mirrors the resolver in /api/crm/listings/[id]/route.ts.
  */
 async function findListing(id: string) {
-  const numericId = parseInt(id);
+  const numericId = /^\d+$/.test(id) ? BigInt(id) : null;
   let listing;
-  if (!isNaN(numericId)) {
-    listing = await prisma.listing.findUnique({ where: { id: BigInt(numericId) } });
+  if (numericId !== null) {
+    listing = await prisma.listing.findUnique({ where: { id: numericId } });
   }
   if (!listing) {
     listing = await prisma.listing.findUnique({ where: { listing_id: id } });
@@ -66,6 +68,17 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
     );
   }
 
+  if (req.nextUrl.searchParams.get("view") === "marketing") {
+    return NextResponse.json(await loadListingMarketingWork(listing));
+  }
   const report = await loadSellerReport(listing);
-  return NextResponse.json(report);
+  let recipient: ReportRecipient | null = null;
+  if (listing.owner_client_id && !await assertLeadAccess(auth, listing.owner_client_id)) {
+    const owner = await prisma.lead.findUnique({
+      where: { id: listing.owner_client_id },
+      select: { id: true, first_name: true, last_name: true, email: true },
+    });
+    if (owner?.email) recipient = { id: String(owner.id), name: [owner.first_name, owner.last_name].filter(Boolean).join(" "), email: owner.email };
+  }
+  return NextResponse.json({ ...report, owner_preview: ownerReportPreview(report, recipient, String(auth.userId)) });
 }

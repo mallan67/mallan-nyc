@@ -3,7 +3,7 @@
 // listing email campaign.
 //
 // The parse/normalize path is intentionally PURE — no DB, no network — so it is
-// fully unit-testable. Suppression against unsubscribed Leads is a SEPARATE,
+// fully unit-testable. Suppression against the canonical Lead and AuditEvent opt-outs is a SEPARATE,
 // DB-backed step (filterSuppressedRecipients) that the campaign route composes
 // on top. That pre-send filter is a convenience for the review UI; it is NOT the
 // durable opt-out gate. sendEmail()'s own fail-closed suppression still runs per
@@ -15,6 +15,7 @@ import ExcelJS from "exceljs";
 export interface CampaignRecipient {
   email: string;
   name: string;
+  clientId?: string; // Existing Party identity, only for selected CRM clients.
 }
 
 export interface RecipientParseCounts {
@@ -26,6 +27,8 @@ export interface RecipientParseCounts {
   duplicate: number;
   /** Dropped because the email cell failed syntax validation. */
   invalid: number;
+  /** Research-export row blocked by missing/negative explicit outreach approval. */
+  held: number;
   /** Dropped because the row had no email cell at all. */
   missing: number;
 }
@@ -114,12 +117,23 @@ function cellText(cell: ExcelJS.Cell): string {
 // ─── Header detection + normalization ───────────────────────────────────────
 
 function extractRecipients(rows: string[][]): RecipientParseResult {
-  const counts: RecipientParseCounts = { total: 0, valid: 0, duplicate: 0, invalid: 0, missing: 0 };
+  const counts: RecipientParseCounts = { total: 0, valid: 0, duplicate: 0, invalid: 0, held: 0, missing: 0 };
   const invalidSamples: string[] = [];
   if (rows.length === 0) return { recipients: [], counts, invalidSamples };
 
   const header = rows[0].map((c) => c.trim().toLowerCase());
   const hasHeader = header.some((h) => EMAIL_HEADERS.has(h));
+  // Research-export eligibility is a send gate, not an informational column.
+  // Without this, a BLOCKED_REVIEW file was reduced to {email,name} and
+  // could be sent as though its source had approved the addresses.
+  const eligibilityColumns = ['send_eligibility', 'outreach_permission',
+    'permission_status', 'approved_for_eblast', 'eblast_eligibility'];
+  const eligibilityIndices = hasHeader
+    ? header.map((h, i) => ({ h: h.replace(/\s+/g, '_'), i }))
+      .filter((p) => eligibilityColumns.includes(p.h)).map((p) => p.i)
+    : [];
+  const approved = new Set(['APPROVED', 'SEND_APPROVED', 'SEND_READY',
+    'CLEARED', 'YES', 'TRUE', '1']);
 
   let emailIdx: number, nameIdx: number, firstIdx = -1, lastIdx = -1;
   if (hasHeader) {
@@ -141,6 +155,13 @@ function extractRecipients(rows: string[][]): RecipientParseResult {
     counts.total++;
     const rawEmail = (r[emailIdx] ?? "").trim();
     if (!rawEmail) { counts.missing++; continue; }
+    // An explicit HOLD, missing approval, or contradictory eligibility column
+    // must never flow into the deliverable audience. Plain opted-in Email/Name
+    // files without research-export gates retain their existing behavior.
+    if (eligibilityIndices.some((i) => !approved.has((r[i] ?? '').trim().toUpperCase()))) {
+      counts.held++;
+      continue;
+    }
 
     const email = rawEmail.toLowerCase();
     if (!EMAIL_RE.test(email)) {
@@ -209,33 +230,19 @@ export interface SuppressionFilterResult {
   suppressed: CampaignRecipient[];
 }
 
-type LeadFinder = {
-  lead: { findMany: (args: unknown) => Promise<{ email: string }[]> };
-};
-
-/**
- * Split recipients into those safe to queue and those already opted out
- * (a matching Lead has last_unsubscribe_at set). Pre-send convenience only —
- * see the file header: sendEmail() remains the durable, fail-closed opt-out gate.
- * The prisma client is injected so this stays unit-testable without a DB.
+/** Preserve names while using the ONE durable suppression lookup (Lead + AuditEvent).
+ * Inject the existing batch helper so parsing/review remains DB-free in tests.
+ * Lookup failure propagates; never treat unknown suppression as permission.
  */
-export async function filterSuppressedRecipients(
-  recipients: CampaignRecipient[],
-  db: LeadFinder,
-): Promise<SuppressionFilterResult> {
+export async function filterSuppressedRecipients<T extends CampaignRecipient>(
+  recipients: T[],
+  lookup: (emails: string[]) => Promise<{ allowed: string[]; suppressed: string[] }>,
+): Promise<{ kept: T[]; suppressed: T[] }> {
   if (recipients.length === 0) return { kept: [], suppressed: [] };
-
-  const emails = recipients.map((r) => r.email);
-  const rows = await db.lead.findMany({
-    where: { email: { in: emails }, last_unsubscribe_at: { not: null } },
-    select: { email: true },
-  });
-  const suppressedSet = new Set(rows.map((r) => r.email.toLowerCase()));
-
-  const kept: CampaignRecipient[] = [];
-  const suppressed: CampaignRecipient[] = [];
-  for (const r of recipients) {
-    (suppressedSet.has(r.email) ? suppressed : kept).push(r);
-  }
-  return { kept, suppressed };
+  const result = await lookup(recipients.map(r => r.email));
+  const allowed = new Set(result.allowed);
+  return {
+    kept: recipients.filter(r => allowed.has(r.email)),
+    suppressed: recipients.filter(r => !allowed.has(r.email)),
+  };
 }

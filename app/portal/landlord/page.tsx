@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { usePortalSession } from '@/lib/portal/use-portal-session';
 import { PortalSessionExpiredError } from '@/lib/portal/portal-fetch';
@@ -380,7 +380,7 @@ export default function LandlordPortalPage() {
   /* ── Fetch listings ── */
   const fetchListings = useCallback(async () => {
     try {
-      const data = await portalFetch<{ listings?: RentalListing[] }>('/api/portal/listings');
+      const data = await portalFetch<{ listings?: RentalListing[] }>('/api/portal/listings?workspace=landlord');
       if (data.listings) {
         // Filter to rental listings
         const rentals = data.listings.filter((l: RentalListing) =>
@@ -396,7 +396,7 @@ export default function LandlordPortalPage() {
   /* ── Fetch showings ── */
   const fetchShowings = useCallback(async () => {
     try {
-      const data = await portalFetch<{ showings?: unknown[] }>('/api/portal/showings');
+      const data = await portalFetch<{ showings?: unknown[] }>('/api/portal/showings?workspace=landlord');
       if (data.showings) setShowings(data.showings as Parameters<typeof setShowings>[0]);
     } catch (err) {
       if (err instanceof PortalSessionExpiredError) return;
@@ -406,7 +406,7 @@ export default function LandlordPortalPage() {
   /* ── Fetch applications (offers endpoint) ── */
   const fetchApplications = useCallback(async () => {
     try {
-      const data = await portalFetch<{ offers?: unknown[] }>('/api/portal/offers');
+      const data = await portalFetch<{ offers?: unknown[] }>('/api/portal/offers?workspace=landlord');
       if (data.offers) setApplications(data.offers as Parameters<typeof setApplications>[0]);
     } catch (err) {
       if (err instanceof PortalSessionExpiredError) return;
@@ -482,13 +482,14 @@ export default function LandlordPortalPage() {
   }, []);
 
   /* ── Fetch marketing ── */
+  const marketingRequest = useRef(0);
   const fetchMarketing = useCallback((listingId: string) => {
-    fetch(`/api/portal/marketing?listingId=${listingId}`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.activities) setMarketing(data.activities);
-      })
-      .catch(() => {});
+    const request = ++marketingRequest.current;
+    setMarketing([]);
+    fetch(`/api/portal/marketing?listingId=${encodeURIComponent(listingId)}`)
+      .then(r => { if (!r.ok) throw new Error('Marketing unavailable'); return r.json(); })
+      .then(data => { if (request === marketingRequest.current) setMarketing(data.activities || []); })
+      .catch(() => { if (request === marketingRequest.current) setMarketing([]); });
   }, []);
 
   /* ── Fetch comparables ── */

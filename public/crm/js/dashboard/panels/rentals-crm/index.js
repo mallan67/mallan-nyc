@@ -174,26 +174,7 @@ var RentalsCRM = (function () {
   // ═══════════════════════════════════════════════════════════════════════
   // LANDLORD WORKSPACE
   // ═══════════════════════════════════════════════════════════════════════
-  function _openLandlord(id) {
-    var c = CRM.getContent();
-    c.innerHTML = '<div class="flex items-center justify-center h-40"><i class="fas fa-spinner fa-spin text-2xl text-gold"></i></div>';
-
-    Promise.all([
-      MallanAPI._fetch('/api/crm/clients/' + id),
-      MallanAPI._fetch('/api/crm/activity?client_id=' + id + '&limit=50').catch(function () { return { events: [] }; }),
-      MallanAPI._fetch('/api/crm/active-leases?landlord_id=' + id).catch(function () { return { leases: [] }; }),
-    ]).then(function (res) {
-      var cl = res[0].client || res[0];
-      cl.name = cl.name || ((cl.first_name || '') + ' ' + (cl.last_name || '')).trim();
-      cl.stage = cl.pipeline_stage || 'prospect';
-      _s.ws.client = cl;
-      _s.ws.activity = res[1].events || res[1].activity || [];
-      _s.ws.leases = res[2].leases || [];
-      _renderLandlordWorkspace(c);
-    }).catch(function (err) {
-      c.innerHTML = '<div class="p-8 text-center text-red-500">Failed to load: ' + E(err.message || '') + '</div>';
-    });
-  }
+  function _openLandlord(id) { Router.navigate('/workspace/client/' + encodeURIComponent(id) + '/overview'); }
 
   function _renderLandlordWorkspace(c) {
     var cl = _s.ws.client;

@@ -90,7 +90,7 @@ var CRM = (function () {
     Router.register('/broker/finance/payouts',     function () { Panels.financeDashboard('payouts'); });
     Router.register('/broker/finance/revenue',     function () { Panels.financeDashboard('revenue'); });
     Router.register('/broker/finance/1099',        function () { Panels.financeDashboard('1099'); });
-    Router.register('/broker/listings/company',    function () { Panels.companyListings(); });
+    Router.register('/broker/listings/company',    function () { Router.navigate('/ops/listings'); });
     Router.register('/broker/listings/compliance', function () { Panels.complianceDashboard(); });
     Router.register('/broker/listings/featured',   function () { Panels.featuredProperties(); });
     Router.register('/broker/documents',           function () { Panels.brokerDocuments(); });
@@ -112,12 +112,12 @@ var CRM = (function () {
 
     // Secondary routes
     Router.register('/sales/landlord-sellers',  function () { Router.navigate('/lease-tracker'); });
-    Router.register('/sales/listings',          function () { Router.navigate('/broker/listings/company'); });
+    Router.register('/sales/listings',          function () { Router.navigate('/ops/listings'); });
     Router.register('/sales/marketing',         function () { Router.navigate('/sales/prospects'); });
     Router.register('/sales/activity',          function () { Router.navigate('/sales/prospects'); });
     Router.register('/sales/automation',        function () { Router.navigate('/sales/prospects'); });
     Router.register('/rentals/active-leases',   function () { LeaseTracker.render(); });
-    Router.register('/rentals/listings',        function () { Router.navigate('/broker/listings/company'); });
+    Router.register('/rentals/listings',        function () { Router.navigate('/ops/listings'); });
     Router.register('/rentals/viewed',          function () { Router.navigate('/sales/prospects'); });
     Router.register('/rentals/marketing',       function () { Router.navigate('/sales/prospects'); });
     Router.register('/rentals/activity',        function () { Router.navigate('/sales/prospects'); });
@@ -384,8 +384,6 @@ var CRM = (function () {
         { route: '/broker/people/ethics', icon: 'fa-graduation-cap', label: 'Ethics Training' },
         { route: '/broker/people/clients', icon: 'fa-address-book', label: 'Clients' },
         { route: '/broker/leads/referrals', icon: 'fa-exchange-alt', label: 'Referrals' },
-        { route: '/broker/finance', icon: 'fa-dollar-sign', label: 'Finance' },
-        { route: '/broker/listings/company', icon: 'fa-building', label: 'Company Listings' },
         { route: '/broker/listings/compliance', icon: 'fa-shield-alt', label: 'Compliance & IDX' },
         { route: '/broker/listings/featured', icon: 'fa-star', label: 'Featured Properties' },
         { route: '/broker/documents', icon: 'fa-folder', label: 'Documents' },
@@ -409,10 +407,9 @@ var CRM = (function () {
     html += _sidebarGroup('OPERATIONS', 'ops', [
       { route: '/ops/dashboard', icon: 'fa-tachometer-alt', label: 'Dashboard' },
       { route: '/ops/search', icon: 'fa-search', label: 'Property Search' },
-      { route: '/ops/listings', icon: 'fa-building', label: 'My Listings' },
+      { route: '/ops/listings', icon: 'fa-building', label: 'Listings' },
       { route: '/ops/tasks', icon: 'fa-tasks', label: 'Tasks & Follow-ups' },
       { route: '/ops/deals', icon: 'fa-handshake', label: 'Deals & Commissions' },
-      { route: '/ops/revenue', icon: 'fa-chart-pie', label: 'Revenue' },
       { route: '/ops/market', icon: 'fa-chart-area', label: 'Market Activity' },
       { route: '/ops/import', icon: 'fa-file-import', label: 'Import Contacts' },
       { route: '/ops/outlook', icon: 'fa-envelope', label: 'Outlook Scanner' },
@@ -1536,10 +1533,6 @@ var CRM = (function () {
       routes.push({ route: '/broker/people/clients', label: 'Client Address Book', group: 'Broker Console' });
       routes.push({ route: '/broker/leads/distribution', label: 'Lead Distribution', group: 'Broker Console' });
       routes.push({ route: '/broker/leads/referrals', label: 'Referral Tracking', group: 'Broker Console' });
-      routes.push({ route: '/broker/finance/payouts', label: 'Commission Payouts', group: 'Broker Console' });
-      routes.push({ route: '/broker/finance/revenue', label: 'Revenue Overview', group: 'Broker Console' });
-      routes.push({ route: '/broker/finance/1099', label: '1099 Year-End', group: 'Broker Console' });
-      routes.push({ route: '/broker/listings/company', label: 'Company Listings', group: 'Broker Console' });
       routes.push({ route: '/broker/listings/compliance', label: 'Compliance Dashboard', group: 'Broker Console' });
       routes.push({ route: '/broker/listings/featured', label: 'Featured Properties', group: 'Broker Console' });
       routes.push({ route: '/broker/documents', label: 'Company Vault', group: 'Broker Console' });
@@ -1552,13 +1545,12 @@ var CRM = (function () {
     // Operations
     routes.push({ route: '/ops/dashboard', label: 'Dashboard', group: 'Operations' });
     routes.push({ route: '/ops/search', label: 'Property Search', group: 'Operations' });
-    routes.push({ route: '/ops/listings', label: 'My Listings', group: 'Operations' });
+    routes.push({ route: '/ops/listings', label: 'Listings', group: 'Operations' });
     routes.push({ route: '/ops/clients', label: 'My Clients', group: 'Operations' });
     routes.push({ route: '/ops/pipeline', label: 'Pipeline', group: 'Operations' });
     routes.push({ route: '/ops/tasks', label: 'Tasks & Follow-ups', group: 'Operations' });
     routes.push({ route: '/ops/communications', label: 'Communications', group: 'Operations' });
     routes.push({ route: '/ops/deals', label: 'Deals & Commissions', group: 'Operations' });
-    routes.push({ route: '/ops/revenue', label: 'Revenue', group: 'Operations' });
     routes.push({ route: '/ops/market', label: 'Market Activity', group: 'Operations' });
     // Settings
     routes.push({ route: '/settings/profile', label: 'My Profile', group: 'Settings' });

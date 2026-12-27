@@ -71,30 +71,8 @@ var LandlordWorkspace = (function () {
 
   // ── Rental Listing Status ───────────────────────────────────────────
   function _renderListingStatus(cl) {
-    var listingId = cl.active_rental_listing_id;
-
-    var h = '<div style="background:#fff;border:1px solid #E5E7EB;border-radius:10px;padding:14px 16px;margin-bottom:12px;">';
-    h += '<div style="font-size:10px;font-weight:700;color:#9CA3AF;text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;">Active Rental Listing</div>';
-
-    if (listingId) {
-      h += '<div style="display:flex;align-items:center;justify-content:space-between;">';
-      h += '<div>';
-      h += '<span style="font-size:14px;font-weight:700;color:#111;">' + E(listingId) + '</span>';
-      if (cl.rent_per_month) h += '<span style="font-size:13px;color:#3B82F6;font-weight:700;margin-left:12px;">' + $(Number(cl.rent_per_month)) + '/mo</span>';
-      h += '</div>';
-      h += '<button style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#EFF6FF;color:#3B82F6;border:none;cursor:pointer;" ' +
-        'onclick="Router.navigate(\'/workspace/listing/' + E(listingId) + '/overview\')"><i class="fas fa-external-link-alt" style="margin-right:4px;"></i>View Listing</button>';
-      h += '</div>';
-    } else {
-      h += '<div style="display:flex;align-items:center;justify-content:space-between;">';
-      h += '<span style="font-size:12px;color:#9CA3AF;">No active rental listing</span>';
-      h += '<button style="font-size:11px;font-weight:700;padding:5px 12px;border-radius:6px;background:#B8860B;color:#fff;border:none;cursor:pointer;" ' +
-        'onclick="LandlordWorkspace._createListing(\'' + E(String(cl.id)) + '\')"><i class="fas fa-plus" style="margin-right:4px;"></i>Create Listing</button>';
-      h += '</div>';
-    }
-
-    h += '</div>';
-    return h;
+    // One owned-listing worklist in the client workspace; never follow the legacy interest pointer or create a duplicate draft.
+    return '<div class="card p-3 mb-3"><button class="btn btn-sm btn-outline" onclick="Workspace.switchClientTab(\'listings\')"><i class="fas fa-building mr-1"></i>Open owned listings</button></div>';
   }
 
   // ── Lease Info ──────────────────────────────────────────────────────

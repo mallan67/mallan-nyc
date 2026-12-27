@@ -69,7 +69,27 @@ export interface SimilarActiveRow {
   days_on_market: number;
 }
 
+/** A real marketing activity or a projection of a recorded live eblast run.
+ * No recipient identifiers, buyer details, email contents, or inferred delivery.
+ */
+export interface ListingMarketingWork {
+  id: string;
+  type: string;
+  title: string;
+  description: string | null;
+  completed_at: string;
+  agent: string | null;
+  campaign_id?: string;
+  campaign_state?: "completed" | "outcome_unverified";
+  submitted?: number;
+  failed?: number;
+  skipped?: number;
+}
+
 export interface SellerReportInput {
+  marketing_work?: ListingMarketingWork[];
+  marketing_work_limited?: boolean;
+  presented_offer_count?: number;
   listing: SellerReportListingInput;
   views: SellerReportViewRow[];
   /**
@@ -153,9 +173,13 @@ export interface SellerReport {
   };
   campaigns: {
     truth_level: TruthLevel;
-    status: 'not_yet_tracked';
+    status: 'tracked_submissions' | 'not_yet_tracked';
     note: string;
+    runs?: ListingMarketingWork[];
   };
+  marketing_work?: ListingMarketingWork[];
+  marketing_work_limited?: boolean;
+  presented_offer_count?: number;
   portal_reported: {
     truth_level: TruthLevel;
     status: 'not_yet_tracked';
@@ -311,9 +335,15 @@ export function buildSellerReport(input: SellerReportInput): SellerReport {
     inquiries: inquirySection,
     campaigns: {
       truth_level: TRUTH_LEVELS.TRACKED_CAMPAIGN,
-      status: 'not_yet_tracked',
-      note: 'UTM campaign links are a Phase 2 deliverable (listing_campaign_links — HELD, Maya approval). No campaign clicks are claimed until then.',
+      status: input.marketing_work?.some(w => w.campaign_id) ? 'tracked_submissions' : 'not_yet_tracked',
+      note: input.marketing_work?.some(w => w.campaign_id)
+        ? 'Live eblast activity comes from recorded send runs. Submitted means accepted by the mail transport, not delivered, opened, or clicked. Test and dry-run activity is excluded. Incomplete runs have unverified outcomes.'
+        : 'No verified live eblast run recorded for this listing. No campaign clicks or deliveries are claimed.',
+      ...(input.marketing_work ? { runs: input.marketing_work.filter(w => w.campaign_id) } : {}),
+
     },
+    ...(input.marketing_work ? { marketing_work: input.marketing_work, marketing_work_limited: input.marketing_work_limited ?? false } : {}),
+    ...(input.presented_offer_count !== undefined ? { presented_offer_count: input.presented_offer_count } : {}),
     portal_reported: {
       truth_level: TRUTH_LEVELS.PORTAL_REPORTED,
       status: 'not_yet_tracked',
@@ -327,6 +357,7 @@ export function buildSellerReport(input: SellerReportInput): SellerReport {
     market_context: marketContext,
     data_gaps: (() => {
       const gaps = [...DATA_GAPS];
+      if (input.marketing_work_limited) gaps.push('Recent marketing activity is shown; older records may exist.');
       const capped = (input.total_view_count ?? 0) > views.length && views.length > 0;
       if (capped && !input.viewer_aggregates) {
         gaps.push(

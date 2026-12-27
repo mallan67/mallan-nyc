@@ -4,7 +4,11 @@
 // to-end shape (gate → FH → render → recipients → per-recipient audit).
 
 const mockFindUnique = jest.fn<Promise<unknown>, [unknown]>();
-const mockLeadFindMany = jest.fn<Promise<{ email: string }[]>, [unknown]>().mockResolvedValue([]);
+const mockLeadFindMany = jest.fn<Promise<Array<{ email: string; last_unsubscribe_at?: Date }>>, [unknown]>().mockResolvedValue([]);
+const mockAuditFindMany = jest.fn().mockResolvedValue([]);
+const mockAuditFindFirst = jest.fn().mockResolvedValue(null);
+const mockRole = jest.fn(() => 'BROKER');
+const mockExecuteRaw = jest.fn().mockResolvedValue(0);
 const mockAuditCreate = jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(undefined);
 const mockSendEmail = jest.fn();
 const mockFhScan = jest.fn<{ field: string; severity: string }[], [unknown]>(() => []);
@@ -14,13 +18,16 @@ jest.mock('@/lib/prisma', () => ({
   default: {
     listing: { findUnique: (a: unknown) => mockFindUnique(a) },
     lead: { findMany: (a: unknown) => mockLeadFindMany(a) },
-    auditEvent: { create: (a: unknown) => mockAuditCreate(a) },
+    auditEvent: { create: (a: unknown) => mockAuditCreate(a), findMany: (a: unknown) => mockAuditFindMany(a) },
+    $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
+      $executeRaw: mockExecuteRaw, auditEvent: { findFirst: mockAuditFindFirst, create: mockAuditCreate },
+    }),
     agent: { findUnique: async () => ({ first_name: 'Maya', last_name: 'Allan', email: 'maya@mallan.nyc', phone: '646-258-4460', title: 'Licensed Real Estate Broker', role: 'BROKER' }) },
   },
 }));
 jest.mock('@/lib/auth', () => ({
   __esModule: true,
-  requireAgentOrBroker: async () => ({ userId: 1, userType: 'broker' }),
+  requireAgentOrBroker: async () => ({ userId: 1n, userType: 'agent', role: mockRole() }),
   isAuthError: () => false,
 }));
 jest.mock('@/lib/auth/readonly-guard', () => ({ __esModule: true, assertWriteAllowed: () => null }));
@@ -105,6 +112,9 @@ function post(body: Record<string, unknown>): NextRequest {
 beforeEach(() => {
   mockFindUnique.mockReset().mockResolvedValue({ ...baseRow });
   mockLeadFindMany.mockReset().mockResolvedValue([]);
+  mockAuditFindMany.mockReset().mockResolvedValue([]);
+  mockAuditFindFirst.mockReset().mockResolvedValue(null);
+  mockRole.mockReturnValue('BROKER');
   mockAuditCreate.mockClear();
   mockFhScan.mockReset().mockReturnValue([]);
   mockSendEmail.mockReset().mockImplementation(async (_to, _s, _h, _u, opts) =>
@@ -248,7 +258,7 @@ describe('recipient counts + dry-run send', () => {
   });
 
   it('excludes suppressed (unsubscribed) recipients from the deliverable count', async () => {
-    mockLeadFindMany.mockResolvedValue([{ email: 'b@x.com' }]);
+    mockLeadFindMany.mockResolvedValue([{ email: 'b@x.com', last_unsubscribe_at: new Date() }]);
     const res = await POST(post({ listing_id: 'SL-0004', mode: 'dry_run', recipients: recips }));
     const json = await res.json();
     expect(json.counts).toMatchObject({ suppressed: 1, deliverable: 1 });
@@ -349,5 +359,35 @@ describe('sale and rental listing email variants', () => {
     expect(json.listing).toMatchObject({ listing_type: 'sale', campaign_style: 'sale' });
     expect(json.html).toContain('Property for Sale');
     expect(json.html).not.toMatch(/1031|Cap Rate|investor-calculator/);
+  });
+});
+
+describe('reviewed listing campaign boundary', () => {
+  it('enforces opt-outs of imported non-Lead addresses in preview and dry run', async () => {
+    mockAuditFindMany.mockResolvedValue([{ entity_id: 'b@x.com', created_at: new Date() }]);
+    const res = await POST(post({ listing_id: 'SL-0004', mode: 'preview', recipients: [{email:'a@x.com'}, {email:'b@x.com'}] }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).review_recipients.map((r: { email: string }) => r.email)).toEqual(['a@x.com']);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+  it('rejects other agents and source-owned live marketing', async () => {
+    mockRole.mockReturnValue('AGENT');
+    const denied = await POST(post({ listing_id: 'SL-0004', mode: 'preview' }));
+    expect(denied.status).toBe(403);
+    mockRole.mockReturnValue('BROKER');
+    mockFindUnique.mockResolvedValue({ ...baseRow, listing_id: 'RLS1234', rls_eligible:true, idx_display_yn:true, internet_entire_listing_display_yn:true });
+    expect((await POST(post({ listing_id:'RLS1234', mode:'dry_run', recipients:[{email:'a@x.com'}] }))).status).toBe(403);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+  it('rejects a recipient substitution with the same count and a replay of a registered live run', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
+    const body = { listing_id:'SL-0004', recipients:[{email:'a@x.com'}] };
+    const preview = await (await POST(post({ ...body, mode:'preview' }))).json();
+    const changed = await POST(post({ ...body, mode:'live', recipients:[{email:'b@x.com'}], confirmedCount:1, review_key:preview.review_key }));
+    expect(changed.status).toBe(409);
+    mockAuditFindFirst.mockResolvedValue({ id: 3n });
+    const replay = await POST(post({ ...body, mode:'live', confirmedCount:1, review_key:preview.review_key }));
+    expect(replay.status).toBe(409);
+    expect(mockSendEmail).not.toHaveBeenCalled();
   });
 });

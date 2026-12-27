@@ -4,67 +4,58 @@ import prisma from "@/lib/prisma";
 import { requireAgentOrBroker, isAuthError, logAuditEvent } from "@/lib/auth";
 import { assertWriteAllowed } from "@/lib/auth/readonly-guard";
 import { safeJson } from "@/lib/api/safe-json";
+import { composeAddressDisplay } from "@/lib/seller-report/load-report";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAgentOrBroker(req);
   if (isAuthError(auth)) return auth;
 
-  const where: Record<string, unknown> = {
-    roles: { has: "seller" },
+  // Ownership is a Listing relationship, not a Lead's buyer/renter-interest pointer.
+  // Include an existing Party linked as an owner even if their legacy role has
+  // not been promoted. This does NOT grant portal access.
+  const ownedWhere = { listing_type: "sale", listing_id: { startsWith: "SL-" }, mls_id: null,
+    ...(auth.role !== "BROKER" ? { agent_id: auth.userId } : {}) };
+  const where = {
+    OR: [{ roles: { has: "seller" } }, { enabled_workspaces: { has: "seller" } },
+      { owned_listings: { some: ownedWhere } }],
+    ...(auth.role !== "BROKER" ? { agent_id: auth.userId } : {}),
   };
-
-  // Agent sees only own clients; broker sees all
-  if (auth.role !== "BROKER") {
-    where.agent_id = auth.userId;
-  }
-
   const sellers = await prisma.lead.findMany({
     where,
     orderBy: { updated_at: "desc" },
     take: 200,
-    include: {
-      showings: { select: { id: true } },
-      activity_logs: {
-        orderBy: { created_at: "desc" },
-        take: 1,
-        select: { title: true, created_at: true },
+    // The worklist needs contact and property summary fields, never auth credentials.
+    select: {
+      id: true, agent_id: true, first_name: true, last_name: true, email: true, phone: true,
+      roles: true, pipeline_stage: true, status: true, property_address: true, unit_number: true,
+      entity_name: true, entity_type: true, last_login_at: true,
+      owned_listings: {
+        where: ownedWhere,
+        orderBy: { updated_at: "desc" },
+        select: { listing_id: true, status: true, list_price: true, days_on_market: true, address: true,
+          _count: { select: { showings: true } } },
       },
+      activity_logs: { orderBy: { created_at: "desc" }, take: 1, select: { title: true, created_at: true } },
     },
   });
-
-  // Enrich with listing data
-  const enriched = await Promise.all(
-    sellers.map(async (s) => {
-      let listing_status = "No Listing";
-      let list_price: number | null = null;
-      let dom = 0;
-      const showings_count = s.showings.length;
-
-      if (s.active_sale_listing_id) {
-        const listing = await prisma.listing.findFirst({
-          where: { listing_id: s.active_sale_listing_id },
-          select: { status: true, list_price: true, days_on_market: true },
-        });
-        if (listing) {
-          listing_status = listing.status;
-          list_price = listing.list_price ? Number(listing.list_price) : null;
-          dom = listing.days_on_market || 0;
-        }
-      }
-
-      return {
-        ...s,
-        id: String(s.id),
-        agent_id: s.agent_id ? String(s.agent_id) : null,
-        listing_status,
-        list_price,
-        dom,
-        showings_count,
-        name: `${s.first_name} ${s.last_name}`.trim(),
-      };
-    })
-  );
-
+  const enriched = sellers.map(({ owned_listings, ...s }) => {
+    const listing = owned_listings.find(x => ["Active", "ComingSoon", "ActiveUnderContract", "Pending"].includes(x.status)) ?? owned_listings[0];
+    return {
+      ...s,
+      id: String(s.id),
+      agent_id: s.agent_id ? String(s.agent_id) : null,
+      listing_id: listing?.listing_id ?? null,
+      listing_status: listing?.status ?? "No Listing",
+      property_address: listing ? composeAddressDisplay(listing.address, listing.listing_id) : s.property_address,
+      unit_number: listing ? null : s.unit_number,
+      
+      list_price: listing ? Number(listing.list_price) : null,
+      dom: listing?.days_on_market ?? null,
+      showings_count: owned_listings.reduce((n, x) => n + x._count.showings, 0),
+      owned_listings: owned_listings.map(x => ({ listing_id: x.listing_id, status: x.status, list_price: Number(x.list_price) })),
+      name: `${s.first_name} ${s.last_name}`.trim(),
+    };
+  });
   return NextResponse.json({ sellers: enriched });
 }
 

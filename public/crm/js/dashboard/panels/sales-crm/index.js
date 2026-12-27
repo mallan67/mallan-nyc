@@ -126,7 +126,7 @@ var SalesCRM = (function () {
         { key: '_next', label: 'Next Action', render: function (r) {
           if (r.stage === 'prospect') return '<span class="text-xs text-indigo-600 font-bold"><i class="fas fa-phone mr-1"></i>Reach Out</span>';
           if (r.stage === 'pitching') return '<span class="text-xs text-amber-600 font-bold"><i class="fas fa-file-alt mr-1"></i>Send Pitch</span>';
-          if (!r.listing_status || r.listing_status === 'No Listing') return '<span class="text-xs text-blue-600 font-bold"><i class="fas fa-plus mr-1"></i>Create Listing</span>';
+          if (!r.listing_status || r.listing_status === 'No Listing') return '<span class="text-xs text-blue-600 font-bold"><i class="fas fa-link mr-1"></i>Link listing</span>';
           return '<span class="text-xs text-gray-500"><i class="fas fa-check mr-1"></i>Monitor</span>';
         }},
       ],
@@ -146,24 +146,7 @@ var SalesCRM = (function () {
   // ═══════════════════════════════════════════════════════════════════════
   // SELLER WORKSPACE — Full Lifecycle
   // ═══════════════════════════════════════════════════════════════════════
-  function _openSeller(id) {
-    var c = CRM.getContent();
-    c.innerHTML = '<div class="flex items-center justify-center h-40"><i class="fas fa-spinner fa-spin text-2xl text-gold"></i></div>';
-
-    Promise.all([
-      MallanAPI._fetch('/api/crm/clients/' + id),
-      MallanAPI._fetch('/api/crm/activity?client_id=' + id + '&limit=50').catch(function () { return { events: [] }; }),
-    ]).then(function (res) {
-      var cl = res[0].client || res[0];
-      cl.name = cl.name || ((cl.first_name || '') + ' ' + (cl.last_name || '')).trim();
-      cl.stage = cl.pipeline_stage || 'prospect';
-      _s.ws.client = cl;
-      _s.ws.activity = res[1].events || res[1].activity || [];
-      _renderSellerWorkspace(c);
-    }).catch(function (err) {
-      c.innerHTML = '<div class="p-8 text-center text-red-500">Failed to load seller: ' + E(err.message || '') + '</div>';
-    });
-  }
+  function _openSeller(id) { Router.navigate('/workspace/client/' + encodeURIComponent(id) + '/overview'); }
 
   function _renderSellerWorkspace(c) {
     var cl = _s.ws.client;

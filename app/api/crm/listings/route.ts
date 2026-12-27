@@ -23,6 +23,7 @@ import { composeDbPublicMedia } from "@/lib/media/db-media-composition";
 import { MALLAN_LIST_OFFICE_MLS_IDS } from "@/lib/listings/mallan-source-identity";
 import { assertRlsLinkFree, rlsLinkConflictBody, rlsLinkOf, RlsLinkConflict } from "@/lib/listings/rls-link";
 import type { Prisma } from "@prisma/client";
+import { listingCapabilities, CAPABILITY_LISTING_SELECT } from "@/lib/auth/listing-capabilities";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAgentOrBroker(req);
@@ -113,9 +114,8 @@ export async function GET(req: NextRequest) {
       skip: offset,
       select: {
         id: true,
-        listing_id: true,
+        ...CAPABILITY_LISTING_SELECT,
         mls_id: true,
-        agent_id: true,
         owner_client_id: true,
         status: true,
         listing_type: true,
@@ -165,7 +165,6 @@ export async function GET(req: NextRequest) {
         // Phase B: typed agent columns so the CRM grid hydrates attribution TYPED-FIRST
         // (authenticated surface — PII columns allowed here per spec §4).
         ...AGENT_TYPED_SELECT,
-        rls_eligible: true,
         commercial_sub_type: true,
         commercial_ownership: true,
         idx_display_yn: true,
@@ -223,6 +222,7 @@ export async function GET(req: NextRequest) {
       agent_id: l.agent_id?.toString() ?? null,
       assigned_agent_id: l.agent_id?.toString() ?? null,
       linked_rls_id: linkedByListingId.get(l.listing_id) ?? null,
+      workspace_capabilities: listingCapabilities(auth, l),
       owner_client_id: l.owner_client_id?.toString() ?? null,
       list_price: l.list_price.toString(),
       living_area: l.living_area?.toString() ?? null,

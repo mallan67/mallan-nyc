@@ -85,41 +85,27 @@ describe('parseRecipientFile — XLSX', () => {
   });
 });
 
-describe('filterSuppressedRecipients', () => {
-  const recips: CampaignRecipient[] = [
-    { email: 'keep@x.com', name: 'Keep' },
-    { email: 'gone@x.com', name: 'Gone' },
-  ];
-
-  it('splits out addresses with a matching unsubscribed Lead', async () => {
-    const db = {
-      lead: { findMany: jest.fn().mockResolvedValue([{ email: 'gone@x.com' }]) },
-    };
-    const r = await filterSuppressedRecipients(recips, db);
-    expect(r.kept).toEqual([{ email: 'keep@x.com', name: 'Keep' }]);
-    expect(r.suppressed).toEqual([{ email: 'gone@x.com', name: 'Gone' }]);
-    // Must query only unsubscribed leads among the uploaded emails.
-    expect(db.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          email: { in: ['keep@x.com', 'gone@x.com'] },
-          last_unsubscribe_at: { not: null },
-        }),
-      }),
-    );
+describe('recipient review — canonical suppression', () => {
+  const recipients: CampaignRecipient[] = [{ email: 'keep@x.com', name: 'Keep' }, { email: 'gone@x.com', name: 'Gone' }];
+  it('preserves names and removes every address rejected by the shared batch lookup', async () => {
+    const lookup = jest.fn().mockResolvedValue({ allowed: ['keep@x.com'], suppressed: ['gone@x.com'] });
+    const r = await filterSuppressedRecipients(recipients, lookup);
+    expect(r.kept).toEqual([recipients[0]]);
+    expect(r.suppressed).toEqual([recipients[1]]);
+    expect(lookup).toHaveBeenCalledWith(['keep@x.com', 'gone@x.com']);
   });
-
-  it('keeps everyone when the DB reports no opt-outs', async () => {
-    const db = { lead: { findMany: jest.fn().mockResolvedValue([]) } };
-    const r = await filterSuppressedRecipients(recips, db);
-    expect(r.kept).toHaveLength(2);
-    expect(r.suppressed).toHaveLength(0);
+  it('does not declare anyone eligible when suppression lookup fails', async () => {
+    await expect(filterSuppressedRecipients(recipients, jest.fn().mockRejectedValue(new Error('offline')))).rejects.toThrow('offline');
   });
-
-  it('short-circuits an empty list without querying', async () => {
-    const db = { lead: { findMany: jest.fn() } };
-    const r = await filterSuppressedRecipients([], db);
-    expect(r).toEqual({ kept: [], suppressed: [] });
-    expect(db.lead.findMany).not.toHaveBeenCalled();
+  it('does not query for an empty audience', async () => {
+    const lookup = jest.fn();
+    expect(await filterSuppressedRecipients([],lookup)).toEqual({ kept: [], suppressed: [] });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  it('reuses scanner approval gate: HOLD, missing, and contradictory approvals are not recipients', async () => {
+    const csv = 'Email,Name,Outreach Permission\nkeep@x.com,Keep,APPROVED\nheld@x.com,Held,HOLD\nblank@x.com,Blank,\n';
+    const r = await parseRecipientFile(buf(csv), 'list.csv');
+    expect(r.recipients.map(x => x.email)).toEqual(['keep@x.com']);
+    expect(r.counts.held).toBe(2);
   });
 });
