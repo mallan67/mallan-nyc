@@ -18,7 +18,7 @@ jest.mock('@/lib/prisma', () => ({
   default: {
     listing: { findUnique: (a: unknown) => mockFindUnique(a) },
     lead: { findMany: (a: unknown) => mockLeadFindMany(a) },
-    auditEvent: { create: (a: unknown) => mockAuditCreate(a), findMany: (a: unknown) => mockAuditFindMany(a) },
+    auditEvent: { create: (a: unknown) => mockAuditCreate(a), findMany: (a: unknown) => mockAuditFindMany(a), findFirst: mockAuditFindFirst },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
       $executeRaw: mockExecuteRaw, auditEvent: { findFirst: mockAuditFindFirst, create: mockAuditCreate },
     }),
@@ -115,7 +115,7 @@ beforeEach(() => {
   mockAuditFindMany.mockReset().mockResolvedValue([]);
   mockAuditFindFirst.mockReset().mockResolvedValue(null);
   mockRole.mockReturnValue('BROKER');
-  mockAuditCreate.mockClear();
+  mockAuditCreate.mockReset().mockResolvedValue(undefined);
   mockFhScan.mockReset().mockReturnValue([]);
   mockSendEmail.mockReset().mockImplementation(async (_to, _s, _h, _u, opts) =>
     opts?.dryRun ? { success: true, _dryRun: true } : { success: true },
@@ -383,11 +383,83 @@ describe('reviewed listing campaign boundary', () => {
     process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
     const body = { listing_id:'SL-0004', recipients:[{email:'a@x.com'}] };
     const preview = await (await POST(post({ ...body, mode:'preview' }))).json();
-    const changed = await POST(post({ ...body, mode:'live', recipients:[{email:'b@x.com'}], confirmedCount:1, review_key:preview.review_key }));
+    const changed = await POST(post({ ...body, mode:'live', recipients:[{email:'b@x.com'}], confirmedCount:1, review_id:preview.review_id, review_key:preview.review_key }));
     expect(changed.status).toBe(409);
     mockAuditFindFirst.mockResolvedValue({ id: 3n });
-    const replay = await POST(post({ ...body, mode:'live', confirmedCount:1, review_key:preview.review_key }));
+    const replay = await POST(post({ ...body, mode:'live', confirmedCount:1, review_id:preview.review_id, review_key:preview.review_key }));
     expect(replay.status).toBe(409);
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
+});
+
+describe('bounded live campaign identity and continuation', () => {
+  function journal() {
+    const events: Array<{ id: bigint; action: string; entity_id: string; changes: Record<string, unknown> }> = [];
+    mockAuditCreate.mockImplementation(async (arg: unknown) => {
+      const data = (arg as {data: Omit<(typeof events)[number], "id">}).data;
+      const row = {...data, id: BigInt(events.length + 1)};
+      events.push(row);
+      return row;
+    });
+    mockAuditFindFirst.mockImplementation(async ({where}: {where:{action:string; entity_id:string; changes:{path:string[];equals:unknown}}}) =>
+      events.slice().reverse().find(e => e.action === where.action && e.entity_id === where.entity_id && e.changes[where.changes.path[0]] === where.changes.equals) || null);
+    return events;
+  }
+  it('resumes only a confirmed next chunk, records a single completed campaign, and permits a fresh identical review', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
+    const events = journal();
+    const body = { listing_id:'SL-0004', recipients:Array.from({length:11},(_,i)=>({email:`r${String(i).padStart(2,'0')}@x.com`})) };
+    const preview = await (await POST(post({...body,mode:'preview'}))).json();
+    const live = {...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:11};
+    const first = await (await POST(post(live))).json();
+    expect(first.progress).toEqual({processed:10,total:11,next_offset:10,complete:false});
+    expect(mockSendEmail).toHaveBeenCalledTimes(10);
+    const resume = await (await POST(post({...body,mode:'preview'}))).json();
+    expect(resume).toMatchObject({review_id:preview.review_id,resume_offset:10,prior_result:{sent:10,failed:0,skipped:0}});
+    const changed = await (await POST(post({...body,subject:'A changed subject',mode:'preview'}))).json();
+    expect(changed.live_blocked_reason).toBeTruthy();
+    expect((await POST(post(live))).status).toBe(409);
+    const final = await (await POST(post({...live,batch_offset:10}))).json();
+    expect(final.progress).toEqual({processed:11,total:11,next_offset:11,complete:true});
+    expect(final.result).toEqual({sent:11,failed:0,skipped:0});
+    expect(mockSendEmail).toHaveBeenCalledTimes(11);
+    expect(events.filter(e=>e.action==='email:campaign_completed')).toHaveLength(1);
+    expect(events.filter(e=>e.action==='email:campaign_batch_completed')).toHaveLength(2);
+    expect((await POST(post(live))).status).toBe(409);
+    const fresh = await (await POST(post({...body,mode:'preview'}))).json();
+    expect(fresh.review_id).not.toBe(preview.review_id);
+    expect(fresh.live_blocked_reason).toBeNull();
+    const again = await POST(post({...live,review_id:fresh.review_id,review_key:fresh.review_key}));
+    expect(again.status).toBe(200);
+    expect((await again.json()).progress).toMatchObject({processed:10,complete:false});
+  },15000);
+  it('does not repeat an unconfirmed batch or start changed content over an unfinished run', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
+    const events = journal();
+    const body = {listing_id:'SL-0004',recipients:[{email:'a@x.com'}]};
+    const preview = await (await POST(post({...body,mode:'preview'}))).json();
+    const live = {...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:1};
+    mockSendEmail.mockRejectedValueOnce(new Error('transport outcome unknown'));
+    await expect(POST(post(live))).rejects.toThrow('transport outcome unknown');
+    expect(events.some(e=>e.action==='email:campaign_batch_started')).toBe(true);
+    expect(events.some(e=>e.action==='email:campaign_batch_completed')).toBe(false);
+    const changed = await (await POST(post({...body,mode:'preview',subject:'Changed subject'}))).json();
+    expect(changed.live_blocked_reason).toBeTruthy();
+    expect((await POST(post({...live,subject:'Changed subject',review_id:changed.review_id,review_key:changed.review_key}))).status).toBe(409);
+    expect((await POST(post(live))).status).toBe(409);
+    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+  });
+  it('skips an address that unsubscribed between confirmed batches', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
+    journal();
+    const body = {listing_id:'SL-0004',recipients:Array.from({length:11},(_,i)=>({email:`r${String(i).padStart(2,'0')}@x.com`}))};
+    const preview = await (await POST(post({...body,mode:'preview'}))).json();
+    const live = {...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:11};
+    expect((await POST(post(live))).status).toBe(200);
+    mockAuditFindMany.mockResolvedValue([{entity_id:'r10@x.com',created_at:new Date()}]);
+    const resumed = await (await POST(post({...live,batch_offset:10}))).json();
+    expect(resumed.result).toEqual({sent:10,failed:0,skipped:1});
+    expect(resumed.progress.complete).toBe(true);
+    expect(mockSendEmail).toHaveBeenCalledTimes(10);
+  },12000);
 });

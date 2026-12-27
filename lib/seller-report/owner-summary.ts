@@ -25,7 +25,7 @@ export function ownerReportPreview(report: SellerReport, owner: ReportRecipient 
     // Existing portal-visible activity title (not internal notes or buyer data).
     // For a campaign, use only the safe aggregate submission evidence.
     const detail = a.campaign_state === "outcome_unverified"
-      ? "Submission outcome not verified."
+      ? (a.submitted !== undefined && a.failed !== undefined && a.skipped !== undefined ? a.description || "Submission outcome not verified." : "Submission outcome not verified.")
       : a.campaign_state === "completed" ? a.description || "" : "";
     lines.push(`• ${date(a.completed_at)} — ${a.title}${detail ? ": " + detail : ""}`);
   }

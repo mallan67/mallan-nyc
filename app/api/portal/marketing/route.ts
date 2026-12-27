@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
     count: activities.length, limited,
     activities: activities.map(a => ({
       id: a.id, type: a.type, title: a.title,
-      description: a.campaign_state === "outcome_unverified" ? "Submission outcome is not yet verified." : a.description,
+      description: a.campaign_state === "outcome_unverified" && a.submitted === undefined ? "Submission outcome is not yet verified." : a.description,
       completed_at: a.completed_at, agent: a.agent,
     })),
   });

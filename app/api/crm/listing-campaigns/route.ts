@@ -58,6 +58,12 @@ const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "https://mallan.nyc";
 const MAX_CAMPAIGN_RECIPIENTS = Number(process.env.CAMPAIGN_MAX_RECIPIENTS || "250");
 const THROTTLE_MS = Number(process.env.CAMPAIGN_THROTTLE_MS || "250");
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Vercel's existing API limit is 30s. Process at most ten SMTP attempts and
+// stop between recipients after this budget, leaving time for outcome writes.
+// One reviewed campaign remains one campaign; no new queue, schema or service.
+const LIVE_BATCH_SIZE = 10;
+const LIVE_SEND_WINDOW_MS = 18_000;
+const RUN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type CampaignMode = "preview" | "dry_run" | "test" | "live";
 const MODES: CampaignMode[] = ["preview", "dry_run", "test", "live"];
@@ -145,7 +151,51 @@ function normalizeRecipients(raw: unknown): {
   return { clean, received: arr.length, duplicate, invalid };
 }
 
+type CampaignDb = Pick<Prisma.TransactionClient, "auditEvent">;
+type BatchProgress = { offset: number; sent: number; failed: number; skipped: number };
+const EMPTY_PROGRESS: BatchProgress = { offset: 0, sent: 0, failed: 0, skipped: 0 };
+const obj = (x: unknown): Record<string, unknown> => x && typeof x === "object" && !Array.isArray(x) ? x as Record<string, unknown> : {};
+const nonnegativeInt = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+
+function auditRow(db: CampaignDb, listingId: string, action: string, key: string, value: string) {
+  return db.auditEvent.findFirst({
+    where: { entity_type: "listing", entity_id: listingId, action, changes: { path: [key], equals: value } },
+    select: { id: true, changes: true }, orderBy: { id: "desc" },
+  });
+}
+
+/** Only a verified completed batch can advance the exact same reviewed run.
+ * A started-but-unconfirmed chunk is never replayed (unknown SMTP outcomes).
+ */
+async function batchProgress(db: CampaignDb, listingId: string, runId: string, total: number): Promise<BatchProgress | null> {
+  const [start, done] = await Promise.all([
+    auditRow(db, listingId, "email:campaign_batch_started", "campaign_id", runId),
+    auditRow(db, listingId, "email:campaign_batch_completed", "campaign_id", runId),
+  ]);
+  const a = obj(start?.changes), b = obj(done?.changes);
+  if (!start || !done || typeof a.batch_id !== "string" || a.batch_id !== b.batch_id ||
+      !nonnegativeInt(a.offset) || !nonnegativeInt(b.offset) || a.offset !== b.offset ||
+      !nonnegativeInt(b.next_offset) || b.next_offset <= a.offset || b.next_offset > total ||
+      !nonnegativeInt(b.sent) || !nonnegativeInt(b.failed) || !nonnegativeInt(b.skipped) ||
+      b.sent + b.failed + b.skipped !== b.next_offset) return null;
+  return { offset: b.next_offset, sent: b.sent, failed: b.failed, skipped: b.skipped };
+}
+
+async function incompleteSameReview(db: CampaignDb, listingId: string, fingerprint: string, total: number) {
+  // Do not start another live run for this listing while a previous run is
+  // unfinished. Even a changed audience must not silently resend that work.
+  const start = await auditRow(db, listingId, "email:campaign_started", "mode", "live");
+  if (!start) return null;
+  const c = obj(start.changes);
+  const id = typeof c.campaign_id === "string" && RUN_ID_RE.test(c.campaign_id) ? c.campaign_id : null;
+  const historicalId = typeof c.campaign_id === "string" ? c.campaign_id : null;
+  if (historicalId && await auditRow(db, listingId, "email:campaign_completed", "campaign_id", historicalId)) return null;
+  if (!id || c.content_fingerprint !== fingerprint || c.reviewed_count !== total) return { id: null, progress: null };
+  return { id, progress: await batchProgress(db, listingId, id, total) };
+}
+
 export async function POST(req: NextRequest) {
+  const requestStarted = Date.now();
   // Read-only guard first (blocks all writes when the site is in read-only mode).
   const writeBlock = assertWriteAllowed();
   if (writeBlock) return writeBlock;
@@ -321,6 +371,10 @@ export async function POST(req: NextRequest) {
 
   // ── Recipients: normalize + dedup + suppression filter (defense-in-depth) ────
   const { clean, received, duplicate, invalid } = normalizeRecipients(body.recipients);
+  const offset = mode === "live" && body.batch_offset !== undefined ? body.batch_offset : 0;
+  if (!nonnegativeInt(offset)) return NextResponse.json({ error: "Invalid campaign batch offset" }, { status: 400 });
+  const continuing = mode === "live" && offset > 0;
+  const unavailable = new Set<string>();
   if (clean.length && !caps.mayManageMallanLocalListing) return NextResponse.json(CAPABILITY_DENIED.SOURCE_OWNED, { status: 403 });
   const source = body.audience_source === "crm" || body.audience_source === "saved_search" ? body.audience_source : "upload";
   if (source !== "upload" && clean.length) {
@@ -336,16 +390,25 @@ export async function POST(req: NextRequest) {
       select: { id: true, email: true },
     });
     const emails = new Map(parties.map(c => [String(c.id), c.email.trim().toLowerCase()]));
-    if (clean.some(r => emails.get(r.clientId!) !== r.email)) {
+    for (const r of clean) if (emails.get(r.clientId!) !== r.email) unavailable.add(r.email);
+    if (unavailable.size && !continuing) {
       return NextResponse.json({ error: "CRM audience has changed or consent is no longer valid. Select recipients again." }, { status: 409 });
     }
   }
   const { kept, suppressed } = await filterSuppressedRecipients(clean, filterSuppressedEmails);
-  // The SAME exact content and canonical recipient identities must be reviewed.
-  const reviewKey = createHash("sha256").update(JSON.stringify([
+  // A continuation receives the exact reviewed list, including entries that
+  // became ineligible meanwhile; they are skipped, never replaced. A fresh
+  // review excludes suppressed addresses before calculating its audience.
+  const audience = (continuing ? clean : kept).slice().sort((a,b) => a.email.localeCompare(b.email));
+  const allowed = new Set(kept.map(r => r.email));
+  const fingerprint = createHash("sha256").update(JSON.stringify([
     String(auth.userId), listing_id, source, subject, html,
-    kept.map(r => [r.email, r.clientId ?? ""]).sort((x, y) => x[0].localeCompare(y[0])),
+    audience.map(r => [r.email, r.clientId ?? ""]),
   ])).digest("hex");
+  // Fresh reviews are legitimate separate runs even when the content is
+  // identical. Bind this run identifier to its exact content/audience.
+  const keyFor = (id: string) => createHash("sha256").update(JSON.stringify([id, fingerprint])).digest("hex");
+  let reviewId = typeof body.review_id === "string" ? body.review_id : "";
   const counts = {
     received,
     valid: clean.length,
@@ -355,8 +418,15 @@ export async function POST(req: NextRequest) {
     deliverable: kept.length,
   };
 
-  // Preview: render + gate + FH only. No recipients required, no delivery, no audit.
+  // Preview is read-only. Offer continuation only for a confirmed previous
+  // chunk with EXACT matching content and audience. Otherwise require review
+  // of the unconfirmed run before repeating the same campaign.
   if (mode === "preview") {
+    const prior = caps.mayManageMallanLocalListing && audience.length > 0
+      ? await incompleteSameReview(prisma, listing_id, fingerprint, audience.length) : null;
+    const resume = prior?.id && prior.progress && prior.progress.offset < audience.length ? prior.progress : null;
+    const blocked = prior && !resume ? "An unfinished campaign is recorded for this listing. Resume its exact reviewed audience and content if confirmed, or check the unverified outcome before another send." : null;
+    reviewId = resume && prior?.id ? prior.id : randomUUID();
     return NextResponse.json({
       mode,
       listing_id,
@@ -364,7 +434,11 @@ export async function POST(req: NextRequest) {
       html,
       listing: { address: emailData.address, price: emailData.price, url: emailData.detailUrl, photoCount: photoUrls.length, listing_type: rental ? "rent" : "sale", campaign_style: variant },
       counts,
-      review_key: reviewKey,
+      review_id: reviewId,
+      review_key: keyFor(reviewId),
+      resume_offset: resume?.offset || 0,
+      prior_result: resume ? { sent: resume.sent, failed: resume.failed, skipped: resume.skipped } : null,
+      live_blocked_reason: blocked,
       review_recipients: caps.mayManageMallanLocalListing ? kept : [],
       max_recipients: MAX_CAMPAIGN_RECIPIENTS,
       live_enabled: process.env.CAMPAIGN_LIVE_SEND_ENABLED === "true" && caps.mayManageMallanLocalListing,
@@ -373,12 +447,12 @@ export async function POST(req: NextRequest) {
   }
 
   // From here we need recipients.
-  if (kept.length === 0) {
+  if (audience.length === 0) {
     return NextResponse.json({ error: "No deliverable recipients after validation + suppression.", counts }, { status: 400 });
   }
-  if (kept.length > MAX_CAMPAIGN_RECIPIENTS) {
+  if (audience.length > MAX_CAMPAIGN_RECIPIENTS) {
     return NextResponse.json(
-      { error: `Deliverable count ${kept.length} exceeds the cap of ${MAX_CAMPAIGN_RECIPIENTS}. Split the campaign.`, counts },
+      { error: `Reviewed count ${audience.length} exceeds the cap of ${MAX_CAMPAIGN_RECIPIENTS}. Split the campaign.`, counts },
       { status: 400 },
     );
   }
@@ -386,6 +460,7 @@ export async function POST(req: NextRequest) {
   // Mode-specific pre-flight guards.
   let testAllowlist: readonly string[] | undefined;
   let sendRecipients = kept;
+  let reservation: { previous: BatchProgress; batchId: string } | null = null;
   const dryRun = mode === "dry_run";
   if (mode === "test") {
     // A dedicated test to the authenticated sender, NOT a slice of the real
@@ -407,7 +482,8 @@ export async function POST(req: NextRequest) {
     // The reviewed count must match what we computed, or the list changed under
     // the operator — refuse rather than blast a different audience than approved.
     const confirmed = Number(body.confirmedCount);
-    if (!Number.isFinite(confirmed) || confirmed !== counts.deliverable || body.review_key !== reviewKey) {
+    if (!RUN_ID_RE.test(reviewId) || !Number.isFinite(confirmed) || confirmed !== audience.length ||
+        offset >= audience.length || body.review_key !== keyFor(reviewId)) {
       return NextResponse.json(
         { error: "The reviewed content or audience no longer matches — re-review before sending.", counts },
         { status: 409 },
@@ -426,32 +502,50 @@ export async function POST(req: NextRequest) {
   // instead enforces the CAN-SPAM requirements: fail-closed opt-out suppression per
   // recipient (via sendEmail), a signed one-click List-Unsubscribe, and the physical
   // postal address in the footer. Recipients that have unsubscribed are never sent.
-  const campaign_id = mode === "live" ? reviewKey : randomUUID();
+  const campaign_id = mode === "live" ? reviewId : randomUUID();
   const ipAddress = req.headers.get("x-forwarded-for") ?? undefined;
   const sessionUser = { userId: auth.userId, userType: auth.userType } as SessionUser;
 
   const startData = {
     action: "email:campaign_started", entity_type: "listing", entity_id: listing_id,
     user_type: auth.userType, user_id: auth.userId,
-    changes: { campaign_id, mode, subject, counts, audience_source: source } as Prisma.InputJsonValue,
+    changes: { campaign_id, mode, subject, counts, audience_source: source,
+      ...(mode === "live" ? { content_fingerprint: fingerprint, review_key: keyFor(reviewId),
+        reviewed_count: audience.length, html_snapshot: html } : {}) } as Prisma.InputJsonValue,
     ip_address: ipAddress ?? null,
   };
   if (mode === "live") {
-    // Reserve the reviewed live run before ANY delivery. A retry after an
-    // uncertain/partial provider response cannot send the same run twice.
-    // Existing audit log, no schema/queue/parallel campaign records.
-    const reserved = await prisma.$transaction(async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${campaign_id}))`;
-      const previous = await tx.auditEvent.findFirst({
-        where: { action: "email:campaign_started", entity_type: "listing", entity_id: listing_id,
-          changes: { path: ["campaign_id"], equals: campaign_id } },
-        select: { id: true },
-      });
-      if (previous) return false;
-      await tx.auditEvent.create({ data: startData });
-      return true;
+    if (!Number.isFinite(THROTTLE_MS) || THROTTLE_MS < 0 || THROTTLE_MS >= LIVE_SEND_WINDOW_MS ||
+        Date.now() - requestStarted >= LIVE_SEND_WINDOW_MS) {
+      return NextResponse.json({ error: "No delivery started: request or configured pacing cannot fit the send window. Refresh and review." }, { status: 503 });
+    }
+    // Lock the listing briefly while reserving a chunk; no SMTP in a DB
+    // transaction. Exact review/run identity is independent from content.
+    // Concurrent same-run requests cannot reserve the same recipients twice.
+    reservation = await prisma.$transaction(async tx => {
+      const lock = "listing-campaign:" + listing_id;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lock}))`;
+      const previous = await auditRow(tx, listing_id, "email:campaign_started", "campaign_id", campaign_id);
+      let progress = EMPTY_PROGRESS;
+      if (offset === 0) {
+        if (previous || await incompleteSameReview(tx, listing_id, fingerprint, audience.length)) return null;
+        await tx.auditEvent.create({ data: startData });
+      } else {
+        const c = obj(previous?.changes);
+        if (!previous || c.content_fingerprint !== fingerprint || c.review_key !== keyFor(reviewId) ||
+            c.reviewed_count !== audience.length ||
+            await auditRow(tx, listing_id, "email:campaign_completed", "campaign_id", campaign_id)) return null;
+        const saved = await batchProgress(tx, listing_id, campaign_id, audience.length);
+        if (!saved || saved.offset !== offset) return null;
+        progress = saved;
+      }
+      const batchId = randomUUID();
+      await tx.auditEvent.create({ data: { ...startData, action: "email:campaign_batch_started",
+        changes: { campaign_id, mode, batch_id: batchId, offset } as Prisma.InputJsonValue } });
+      return { previous: progress, batchId };
     });
-    if (!reserved) return NextResponse.json({ error: "This reviewed campaign already started. Review the existing activity before any further send.", campaign_id }, { status: 409 });
+    if (!reservation) return NextResponse.json({ error: "This reviewed campaign or batch already started, completed, or has an unverified outcome. Review recorded activity; do not resend it.", campaign_id }, { status: 409 });
+    sendRecipients = audience.slice(offset, offset + LIVE_BATCH_SIZE);
   } else await prisma.auditEvent.create({ data: startData });
 
   let sent = 0;
@@ -460,18 +554,23 @@ export async function POST(req: NextRequest) {
   const results: { email: string; status: "sent" | "failed" | "skipped"; reason?: string }[] = [];
 
   for (const r of sendRecipients) {
-    const result = await sendEmail(r.email, subject, html, sessionUser, {
-      channel: "listings",
-      replyTo: agentEmail || undefined,
-      dryRun,
-      testAllowlist,
-    });
+    // Finish only recorded attempts. A single slow provider call can still
+    // time out; its reserved chunk is then explicitly unverified, not retried.
+    if (reservation && results.length > 0 && Date.now() - requestStarted >= LIVE_SEND_WINDOW_MS) break;
+    const noLongerEligible = continuing && (unavailable.has(r.email) || !allowed.has(r.email));
+    const result: Awaited<ReturnType<typeof sendEmail>> = noLongerEligible ? { success: false, _suppressed: true } :
+      await sendEmail(r.email, subject, html, sessionUser, {
+        channel: "listings",
+        replyTo: agentEmail || undefined,
+        dryRun,
+        testAllowlist,
+      });
 
     let status: "sent" | "failed" | "skipped";
     let reason: string | undefined;
     if (result._dryRun) { status = "skipped"; reason = "dry_run"; skipped++; }
     else if (result._skippedTestMode) { status = "skipped"; reason = "not_in_test_allowlist"; skipped++; }
-    else if (result._suppressed) { status = "skipped"; reason = "unsubscribed"; skipped++; }
+    else if (result._suppressed) { status = "skipped"; reason = noLongerEligible && unavailable.has(r.email) ? "crm_audience_no_longer_eligible" : "unsubscribed"; skipped++; }
     else if (result.success && !result._devMode) { status = "sent"; sent++; }
     else { status = "failed"; reason = result._suppressionError ? "suppression_lookup_error" : (result.error || "send_failed"); failed++; }
 
@@ -491,27 +590,37 @@ export async function POST(req: NextRequest) {
     if (THROTTLE_MS > 0 && !dryRun) await sleep(THROTTLE_MS);
   }
 
-  // Campaign-completion audit row.
-  await prisma.auditEvent.create({
-    data: {
-      action: "email:campaign_completed",
-      entity_type: "listing",
-      entity_id: listing_id,
-      user_type: auth.userType,
-      user_id: auth.userId,
-      changes: { campaign_id, mode, sent, failed, skipped, deliverable: sendRecipients.length, subject, audience_source: source } as Prisma.InputJsonValue,
-      ip_address: ipAddress ?? null,
-    },
-  });
+  // Each completed chunk records the cumulative evidence, then the final
+  // chunk atomically closes that ONE run. A retry after a lost response may
+  // resume only the next confirmed offset (not the chunk just sent).
+  let progress: { processed: number; total: number; next_offset: number; complete: boolean } | undefined;
+  let totalSent = sent, totalFailed = failed, totalSkipped = skipped;
+  if (reservation) {
+    const next = offset + results.length;
+    totalSent += reservation.previous.sent;
+    totalFailed += reservation.previous.failed;
+    totalSkipped += reservation.previous.skipped;
+    const complete = next === audience.length;
+    progress = { processed: next, total: audience.length, next_offset: next, complete };
+    const changes = { campaign_id, mode, sent: totalSent, failed: totalFailed, skipped: totalSkipped,
+      subject, audience_source: source, content_fingerprint: fingerprint };
+    await prisma.$transaction(async tx => {
+      await tx.auditEvent.create({ data: { ...startData, action: "email:campaign_batch_completed",
+        changes: { ...changes, batch_id: reservation!.batchId, offset, next_offset: next,
+          deliverable: next, reviewed_count: audience.length } as Prisma.InputJsonValue } });
+      if (complete) await tx.auditEvent.create({ data: { ...startData, action: "email:campaign_completed",
+        changes: { ...changes, deliverable: audience.length } as Prisma.InputJsonValue } });
+    });
+  } else {
+    await prisma.auditEvent.create({ data: { ...startData, action: "email:campaign_completed",
+      changes: { campaign_id, mode, sent, failed, skipped, deliverable: sendRecipients.length, subject, audience_source: source } as Prisma.InputJsonValue } });
+  }
 
   return NextResponse.json({
-    campaign_id,
-    mode,
-    listing_id,
-    subject,
-    counts,
-    result: { sent, failed, skipped },
+    campaign_id, mode, listing_id, subject, counts,
+    result: { sent: totalSent, failed: totalFailed, skipped: totalSkipped },
     recipients: results,
+    ...(progress ? { progress } : {}),
   });
 }
 

@@ -108,6 +108,23 @@ describe.each(["sale","rent"] as const)("canonical %s chain",side=>{
     expect((await ownerMarketing(portalReq)).status).toBe(404);
     expect(mockAuditRead).toHaveBeenCalledTimes(reads);
   });
+  test("confirmed partial campaign activity is counted once and shared safely with the owner",async()=>{
+    const l=listing(side);mockListingFirst.mockResolvedValue(l);
+    const start=audit(4n,l.listing_id,"live","email:campaign_started");
+    const latest={...audit(6n,l.listing_id,"live","email:campaign_batch_completed"),
+      changes:{...start.changes,campaign_id:"run-4",sent:3,failed:1,skipped:1,deliverable:5}};
+    const earlier={...audit(5n,l.listing_id,"live","email:campaign_batch_completed"),
+      changes:{...start.changes,campaign_id:"run-4",sent:2,failed:0,skipped:0,deliverable:2}};
+    mockAuditRead.mockResolvedValue([latest,earlier,start]);
+    const work=await loader.loadListingMarketingWork(l);
+    expect(work.activities).toHaveLength(1);
+    expect(work.activities[0]).toMatchObject({campaign_state:"outcome_unverified",submitted:3,failed:1,skipped:1});
+    const portal=await ownerMarketing(new NextRequest("https://mallan.nyc/api/portal/marketing?listingId="+l.listing_id));
+    const data=await portal.json();
+    expect(data.activities).toHaveLength(1);
+    expect(data.activities[0].description).toContain("3 submitted, 1 failed, 1 skipped in confirmed batches");
+    expect(JSON.stringify(data)).not.toContain("private-recipient@example.test");
+  });
   test("owner preview uses actual work and only the exact linked owner can receive it",async()=>{
     const l=listing(side);mockListingUnique.mockResolvedValue(l);
     const work=await loader.loadListingMarketingWork(l);

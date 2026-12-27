@@ -93,7 +93,7 @@ export async function loadListingMarketingWork(listing: { id: bigint; listing_id
     }),
     prisma.auditEvent.findMany({
       where: { entity_type: 'listing', entity_id: listing.listing_id,
-        action: { in: ['email:campaign_started', 'email:campaign_completed'] },
+        action: { in: ['email:campaign_started', 'email:campaign_completed', 'email:campaign_batch_completed'] },
         changes: { path: ['mode'], equals: 'live' } },
       orderBy: [{ created_at: 'desc' }, { id: 'desc' }], take: cap * 2 + 1,
       select: { id: true, entity_id: true, action: true, created_at: true, changes: true },
@@ -108,6 +108,16 @@ export async function loadListingMarketingWork(listing: { id: bigint; listing_id
     completed_at: r.completed_at, agent: null, submitted: r.submitted, failed: r.failed, skipped: r.skipped,
   }));
   const uncertainIds = new Set<string>();
+  // Completed chunks carry cumulative evidence. Use only the newest confirmed
+  // chunk per unfinished campaign, never add cumulative snapshots together.
+  for (const r of campaignSubmissionReport(audit.filter(a => a.action === 'email:campaign_batch_completed'))) {
+    if (r.mode !== 'live' || completedIds.has(r.campaign_id) || uncertainIds.has(r.campaign_id)) continue;
+    uncertainIds.add(r.campaign_id);
+    work.push({ id: `campaign:${r.run_id}`, type: 'email_blast', campaign_id: r.campaign_id,
+      campaign_state: 'outcome_unverified', title: 'Listing eblast — confirmed work; remaining outcome unverified',
+      description: `${r.submitted} submitted, ${r.failed} failed, ${r.skipped} skipped in confirmed batches. Remaining submission outcome is not yet verified.`,
+      completed_at: r.completed_at, agent: null, submitted: r.submitted, failed: r.failed, skipped: r.skipped });
+  }
   for (const a of audit) {
     if (!a.changes || typeof a.changes !== 'object' || Array.isArray(a.changes)) continue;
     const c = a.changes as Record<string, unknown>;
