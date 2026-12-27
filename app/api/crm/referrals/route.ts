@@ -33,7 +33,8 @@ export async function GET(req: NextRequest) {
     const d = (e.changes || {}) as Record<string, unknown>;
     return {
       id: e.id.toString(),
-      direction: d.direction || "outgoing",
+      record_owner_id: e.user_id?.toString() || null,
+      direction: d.direction || null,
       partner_name: d.partner_name || d.partner_brokerage || null,
       partner_brokerage: d.partner_brokerage || null,
       partner_agent: d.partner_agent || null,
@@ -43,11 +44,11 @@ export async function GET(req: NextRequest) {
       assigned_agent_id: (d.assigned_agent_id as string) || e.user_id?.toString() || null,
       client_id: d.client_id || null,
       client_name: d.client_name || null,
-      referral_type: d.referral_type || d.type || null,
-      fee_percent: d.fee_percent || null,
-      fee_amount: d.fee_amount || null,
-      agreement_status: d.agreement_status || d.status || "pending",
-      status: d.agreement_status || d.status || "pending",
+      referral_type: d.referral_type || d.deal_type || d.type || null,
+      fee_percent: d.fee_percent ?? null,
+      fee_amount: d.fee_amount ?? null,
+      agreement_status: d.agreement_status || d.status || null,
+      status: d.agreement_status || d.status || null,
       property_address: d.property_address || null,
       notes: d.notes || null,
       sale_price: d.sale_price || null,
@@ -74,6 +75,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  // Tax identifiers and financial documents are not appropriate for the
+  // referral AuditEvent JSON. The governed secure document path must own them.
+  if (body.other_tin || body.our_tin) {
+    return NextResponse.json({ error: "Use the secure tax-document process; do not put tax identifiers in this referral record" }, { status: 422 });
+  }
+  if (auth.role !== "BROKER" && [body.our_agent_id, body.assigned_agent_id].some((id) => id && String(id) !== auth.userId.toString())) {
+    return NextResponse.json({ error: "Agent may create referrals only in their own scope" }, { status: 403 });
+  }
   if (!body.partner_brokerage && !body.partner_name) {
     return NextResponse.json({ error: "Partner brokerage name is required" }, { status: 400 });
   }

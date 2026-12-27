@@ -128,6 +128,8 @@ body { font-family: Manrope, sans-serif; }
     </div>
 </div>
 
+<div id="tenantSavedDealContext" class="hidden px-6 py-2 text-sm bg-blue-50 border-b"><span id="tenantSavedDealStatus"></span> <a id="tenantSavedDealLink" class="text-blue-700 underline ml-2" href="#" target="_blank" rel="noopener">Open this deal in CRM</a></div>
+
 <!-- MOBILE TAB BAR -->
 <div class="mobile-tabs overflow-x-auto bg-white border-b px-2 py-1.5 gap-1" style="display:none;">
     <button onclick="showTenantMainTab(1)" class="mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full bg-blue-600 text-white whitespace-nowrap">Listing Search</button>
@@ -782,46 +784,8 @@ body { font-family: Manrope, sans-serif; }
         </div>
         <div><label class="field-label">Notes / Special Instructions</label><textarea id="commTenantNotes" rows="3" placeholder="Any additional notes for the broker (referral fees, adjustments, etc.)" class="field-input"></textarea></div>
 
-        <div class="mt-4 bg-gray-50 rounded-lg p-4">
-            <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Request Status</p>
-            <div class="flex items-center gap-0 overflow-x-auto">
-                <div class="flex flex-col items-center min-w-[90px]" id="commTenantStep1"><div class="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold">1</div><p class="text-[10px] font-semibold text-blue-700 mt-1 text-center">Draft</p></div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commTenantStep2"><div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">2</div><p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Submitted</p></div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commTenantStep3"><div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">3</div><p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Under Review</p></div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commTenantStep4"><div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">4</div><p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Approved</p></div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commTenantStep5"><div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">5</div><p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Paid</p></div>
-            </div>
+        <p class="text-xs text-gray-600 mt-3">Commission information is saved to the same deal. Review the stored request, documents and payment evidence in Deals &amp; Progress. Payment method, client identity, notes and other worksheet-only details are not stored on the current Deal record.</p>
 
-            <!-- Status Details (shown after submission) -->
-            <div id="commTenantStatusDetails" class="hidden mt-4 border-t pt-3">
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Submitted</p>
-                        <p class="text-xs font-medium text-gray-700" id="commTenantSubmitDate">--</p>
-                    </div>
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Reviewed By</p>
-                        <p class="text-xs font-medium text-gray-700" id="commTenantReviewer">--</p>
-                    </div>
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Review Date</p>
-                        <p class="text-xs font-medium text-gray-700" id="commTenantReviewDate">--</p>
-                    </div>
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Payment Date</p>
-                        <p class="text-xs font-medium text-gray-700" id="commTenantPaymentDate">--</p>
-                    </div>
-                </div>
-                <div id="commTenantRejectionNote" class="hidden mt-3 bg-red-50 border border-red-200 rounded-lg p-3">
-                    <p class="text-xs font-semibold text-red-800"><i class="fas fa-exclamation-triangle mr-1"></i> Rejection Note</p>
-                    <p class="text-xs text-red-700 mt-1" id="commTenantRejectionReason"></p>
-                </div>
-            </div>
-        </div>
     </div>
 
     <!-- Action Buttons -->
@@ -876,6 +840,7 @@ function initLoggedInAgent() {
         MallanAPI.init().then(function(data) {
             if (data.authenticated && data.user) {
                 populate(data.user);
+                checkTenantCommStatus();
             } else {
                 console.warn('[TenantDealForm] Not authenticated — agent fields left blank');
             }
@@ -895,8 +860,9 @@ function cancelTenantForm() {
 function showTenantMainTab(tabNum) {
     if (tabNum === 7) {
         var st = (document.getElementById('tenantDealStatus') || {}).value || '';
-        if (st !== 'Rented' && st !== 'RentedThruUs') return;
-        populateTenantCommissionFields();
+        if (st !== 'Rented' && st !== 'RentedThruUs' && !tenantVerifiedRequestStatus) return;
+        // Do not overwrite the saved request with a new worksheet when reopening it.
+        if (!tenantVerifiedRequestStatus) populateTenantCommissionFields();
     }
     document.querySelectorAll('.tenant-main-tab').forEach(function(t) { t.style.display = 'none'; });
     var tab = document.getElementById('tenantMainTab' + tabNum);
@@ -1120,6 +1086,22 @@ function updateTenantHeaderBar() {
 }
 
 // ═══════ STATUS ═══════
+var tenantVerifiedRequestStatus = '';
+function refreshTenantCommissionAccess(isClosed) {
+    var tab7 = document.getElementById('sidebarTab7');
+    var mobile7 = document.getElementById('mobileTab7');
+    var lock = document.getElementById('tenantCommTabLock');
+    if (isClosed || tenantVerifiedRequestStatus) {
+        if (tab7) { tab7.disabled = false; tab7.classList.remove('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.add('text-gray-700'); }
+        if (mobile7) { mobile7.disabled = false; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-green-100 text-green-700'; }
+        if (lock) { lock.classList.remove('fa-lock','text-gray-300'); lock.classList.add('fa-lock-open','text-green-500'); }
+    } else {
+        if (tab7) { tab7.disabled = true; tab7.classList.add('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.remove('text-gray-700'); }
+        if (mobile7) { mobile7.disabled = true; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-gray-200 text-gray-400 pointer-events-none'; }
+        if (lock) { lock.classList.add('fa-lock','text-gray-300'); lock.classList.remove('fa-lock-open','text-green-500'); }
+    }
+}
+
 function updateTenantStatusFields() {
     var status = (document.getElementById('tenantDealStatus') || {}).value || 'Draft';
     document.getElementById('tenantStatusChangeTimestamp').textContent = new Date().toLocaleString();
@@ -1131,18 +1113,7 @@ function updateTenantStatusFields() {
     document.getElementById('tenantLeaseStartField').style.display = isClosed || status === 'LeaseSigned' ? '' : 'none';
     document.getElementById('tenantLeaseEndField').style.display = isClosed || status === 'LeaseSigned' ? '' : 'none';
 
-    var tab7 = document.getElementById('sidebarTab7');
-    var mobile7 = document.getElementById('mobileTab7');
-    var lock = document.getElementById('tenantCommTabLock');
-    if (isClosed) {
-        if (tab7) { tab7.disabled = false; tab7.classList.remove('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.add('text-gray-700'); }
-        if (mobile7) { mobile7.disabled = false; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-green-100 text-green-700'; }
-        if (lock) { lock.classList.remove('fa-lock','text-gray-300'); lock.classList.add('fa-lock-open','text-green-500'); }
-    } else {
-        if (tab7) { tab7.disabled = true; tab7.classList.add('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.remove('text-gray-700'); }
-        if (mobile7) { mobile7.disabled = true; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-gray-200 text-gray-400 pointer-events-none'; }
-        if (lock) { lock.classList.add('fa-lock','text-gray-300'); lock.classList.remove('fa-lock-open','text-green-500'); }
-    }
+    refreshTenantCommissionAccess(isClosed);
 
     var badge = document.getElementById('tenantDraftBadge');
     if (badge) {
@@ -1266,93 +1237,13 @@ function submitTenantCommissionRequest() {
         return;
     }
 
-    var agentPayout = (document.getElementById('commTenantAgentPayout') || {}).textContent || '$0';
-    var companyShare = (document.getElementById('commTenantCompanyShare') || {}).textContent || '$0';
-
-    var propertyAddress = (document.getElementById('tenantStreetAddress') || {}).value || '';
-    var ourSidePct = parseFloat((document.getElementById('commTenantOurSidePct') || {}).value) || 0;
-    var agentSplitPct = parseFloat((document.getElementById('commTenantAgentSplitPct') || {}).value) || 0;
-    var parsedRent = parseFloat(rent) || 0;
-    var parsedCommValue = parseFloat(commValue) || 0;
-    var basis = (document.getElementById('commTenantBasis') || {}).value || 'months';
-    var grossAmt = 0;
-    if (basis === 'months') grossAmt = parsedRent * parsedCommValue;
-    else if (basis === 'percent') grossAmt = (parsedRent * 12) * (parsedCommValue / 100);
-    else if (basis === 'flat') grossAmt = parsedCommValue;
-    var commRatePct = parsedRent > 0 ? (grossAmt / (parsedRent * 12)) * 100 : 0;
-    var agentFee = grossAmt * (ourSidePct / 100) * (agentSplitPct / 100);
-    var companyFee = grossAmt * (ourSidePct / 100) - agentFee;
-
-    var requestData = {
-        requestId: 'CR-' + Date.now().toString(36).toUpperCase(),
-        status: 'Submitted',
-        submittedDate: new Date().toLocaleString(),
-        rlsId: (document.getElementById('commTenantRlsId') || {}).value || '',
-        rent: rent,
-        agentPayout: agentPayout,
-        companyShare: companyShare,
-        payMethod: payMethod.value,
-        leaseStart: leaseStart
-    };
-    sessionStorage.setItem('tenantCommRequest', JSON.stringify(requestData));
-
-    // Persist to API
-    if (typeof MallanAPI !== 'undefined' && MallanAPI.deals) {
-        var contractSignedIso = new Date(contractDate + 'T00:00:00').toISOString();
-        var contractClosedIso = new Date(closeDate + 'T00:00:00').toISOString();
-        MallanAPI.deals.create({
-            representation_code: 'tenant',
-            property_address: propertyAddress,
-            price_usd: parsedRent,
-            commission_rate_percent: commRatePct,
-            split_percent: agentSplitPct,
-            agent_fee_usd: agentFee,
-            company_fee_usd: companyFee,
-            gross_commission_usd: grossAmt,
-            contract_signed: contractSignedIso,
-            contract_closed: contractClosedIso
-        }).then(function(data) {
-            requestData.dbId = data.id;
-            sessionStorage.setItem('tenantCommRequest', JSON.stringify(requestData));
-        }).catch(function(err) {
-            console.error('[TenantDeal] API save failed:', err);
-            showToast('Warning: Saved locally but failed to sync to server', 'warning');
-        });
+    var formClient = (document.getElementById('tenantClientName') || {}).value || '';
+    if (!formClient || formClient.trim() !== String(tenantName).trim()) {
+        alert('The commission request must name the same client as this deal. Correct the client section before submitting.');
+        return;
     }
-
-    updateTenantCommStepper(2);
-    document.getElementById('commTenantSubmitDate').textContent = requestData.submittedDate;
-    document.getElementById('commTenantStatusDetails').classList.remove('hidden');
-
-    document.getElementById('commTenantSubmitBtn').classList.add('hidden');
-    document.getElementById('commTenantEditBtn').classList.remove('hidden');
-    setTenantCommFieldsReadonly(true);
-
-    showToast('Commission request submitted — awaiting broker review');
-    addTenantHistoryEntry('Commission Request Submitted', 'Request ' + requestData.requestId + ' submitted for broker review. Agent payout: ' + requestData.agentPayout, 'fa-paper-plane', 'green');
-}
-
-function updateTenantCommStepper(currentStep) {
-    for (var i = 1; i <= 5; i++) {
-        var stepEl = document.getElementById('commTenantStep' + i);
-        if (!stepEl) continue;
-        var circle = stepEl.querySelector('div');
-        var label = stepEl.querySelector('p');
-        if (i < currentStep) {
-            circle.className = 'w-8 h-8 rounded-full bg-green-500 text-white flex items-center justify-center text-xs font-bold';
-            label.className = 'text-[10px] font-semibold text-green-700 mt-1 text-center';
-        } else if (i === currentStep) {
-            circle.className = 'w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold';
-            label.className = 'text-[10px] font-semibold text-blue-700 mt-1 text-center';
-        } else {
-            circle.className = 'w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold';
-            label.className = 'text-[10px] font-semibold text-gray-400 mt-1 text-center';
-        }
-    }
-    var lines = document.querySelectorAll('#tenantMainTab7 .flex-1.h-0\\.5');
-    lines.forEach(function(line, idx) {
-        line.className = 'flex-1 h-0.5 min-w-[30px] ' + (idx < currentStep - 1 ? 'bg-green-400' : 'bg-gray-300');
-    });
+    if (!confirm('Submit the same Deal request? Other worksheet-only fields are not saved as transaction evidence in the current CRM.')) return;
+    return submitTenantDeal(false, true);
 }
 
 function setTenantCommFieldsReadonly(locked) {
@@ -1372,76 +1263,89 @@ function enableTenantCommEdit() {
 }
 
 function resubmitTenantCommission() {
-    var rent = (document.getElementById('commTenantFinalRent') || {}).value;
-    var commValue = (document.getElementById('commTenantCommValue') || {}).value;
-    if (!rent || !commValue) { alert('Monthly Rent and Commission Amount are required.'); return; }
-
-    var stored = JSON.parse(sessionStorage.getItem('tenantCommRequest') || '{}');
-    stored.status = 'Submitted';
-    stored.resubmittedDate = new Date().toLocaleString();
-    sessionStorage.setItem('tenantCommRequest', JSON.stringify(stored));
-
-    updateTenantCommStepper(2);
-    document.getElementById('commTenantSubmitDate').textContent = stored.resubmittedDate + ' (resubmitted)';
-    setTenantCommFieldsReadonly(true);
-    document.getElementById('commTenantResubmitBtn').classList.add('hidden');
-    document.getElementById('commTenantEditBtn').classList.remove('hidden');
-    document.getElementById('commTenantRejectionNote').classList.add('hidden');
-
-    showToast('Commission request resubmitted');
-    addTenantHistoryEntry('Commission Request Resubmitted', 'Corrections made and resubmitted for broker review.', 'fa-redo', 'blue');
+    return submitTenantCommissionRequest();
 }
 
-function checkTenantCommStatus() {
-    // Production: no URL-param-driven state
-    var stored = JSON.parse(sessionStorage.getItem('tenantCommRequest') || '{}');
-    var commStatus = stored.status || null;
-    if (!commStatus) return;
-
-    var dealStatus = (document.getElementById('tenantDealStatus') || {}).value;
-    if (dealStatus !== 'Rented' && dealStatus !== 'RentedThruUs') {
-        var sel = document.getElementById('tenantDealStatus');
-        if (sel) sel.value = 'Rented';
-        updateTenantStatusFields();
+function showTenantSavedDeal(id, status) {
+    if (!/^[1-9]\d{0,18}$/.test(String(id))) return;
+    tenantVerifiedRequestStatus = status === 'draft' ? '' : status;
+    var formStage = (document.getElementById('tenantDealStatus') || {}).value || '';
+    refreshTenantCommissionAccess(formStage === 'Rented' || formStage === 'RentedThruUs');
+    var context = document.getElementById('tenantSavedDealContext');
+    var link = document.getElementById('tenantSavedDealLink');
+    var label = document.getElementById('tenantSavedDealStatus');
+    var badge = document.getElementById('tenantDraftBadge');
+    if (context && link && label) {
+        label.textContent = 'Saved deal #' + id + ' · ' + status;
+        link.href = '/crm/dashboard.html#/ops/deals/record/' + id;
+        context.classList.remove('hidden');
     }
+    if (badge) badge.textContent = String(status).toUpperCase();
+    var locked = status === 'approved' || status === 'closed' || status === 'submitted';
+    setTenantCommFieldsReadonly(locked);
+    var submit = document.getElementById('commTenantSubmitBtn');
+    var edit = document.getElementById('commTenantEditBtn');
+    var resubmit = document.getElementById('commTenantResubmitBtn');
+    if (submit) submit.classList.toggle('hidden', locked || status === 'rejected');
+    if (edit) edit.classList.toggle('hidden', status !== 'submitted' && status !== 'rejected');
+    if (resubmit) resubmit.classList.add('hidden');
+}
 
-    var stepMap = { 'Draft': 1, 'Submitted': 2, 'UnderReview': 3, 'Approved': 4, 'Paid': 5, 'Rejected': 3 };
-    var step = stepMap[commStatus] || 1;
-
-    setTimeout(function() {
-        showTenantMainTab(7);
-        updateTenantCommStepper(step);
-        document.getElementById('commTenantStatusDetails').classList.remove('hidden');
-
-        var stored = JSON.parse(sessionStorage.getItem('tenantCommRequest') || '{}');
-        if (stored.submittedDate) document.getElementById('commTenantSubmitDate').textContent = stored.submittedDate;
-
-        var reviewer = (step >= 3 ? 'Broker' : '--');
-        document.getElementById('commTenantReviewer').textContent = reviewer;
-        if (step >= 3) document.getElementById('commTenantReviewDate').textContent = stored.reviewDate || new Date().toLocaleDateString();
-        if (step >= 5) document.getElementById('commTenantPaymentDate').textContent = stored.paymentDate || new Date().toLocaleDateString();
-
-        if (commStatus === 'Rejected') {
-            document.getElementById('commTenantRejectionNote').classList.remove('hidden');
-            document.getElementById('commTenantRejectionReason').textContent = stored.reason || 'Commission terms do not match lease agreement. Please verify and resubmit.';
-            document.getElementById('commTenantSubmitBtn').classList.add('hidden');
-            document.getElementById('commTenantEditBtn').classList.remove('hidden');
-            var step3 = document.getElementById('commTenantStep3');
-            if (step3) {
-                step3.querySelector('div').className = 'w-8 h-8 rounded-full bg-red-500 text-white flex items-center justify-center text-xs font-bold';
-                step3.querySelector('p').className = 'text-[10px] font-semibold text-red-700 mt-1 text-center';
-                step3.querySelector('p').textContent = 'Rejected';
-            }
-        } else if (step >= 2) {
-            setTenantCommFieldsReadonly(true);
-            document.getElementById('commTenantSubmitBtn').classList.add('hidden');
-            if (step < 5) document.getElementById('commTenantEditBtn').classList.remove('hidden');
+// Read the existing Deal after auth. A local status is not review/payment evidence,
+// and submitted does not mean the property has been sold/rented.
+function checkTenantCommStatus() {
+    if (typeof MallanAPI === 'undefined' || !MallanAPI.user) return;
+    var stored;
+    try { stored = JSON.parse(sessionStorage.getItem('tenantDealRecord') || '{}'); } catch (e) { return; }
+    if (stored.pendingCreate) {
+        showToast('Previous save result is unknown. Review Deals & Progress before starting a new request.', 'warning'); return;
+    }
+    if (!stored.dbId || !stored.context) return;
+    return MallanAPI.deals.get(stored.dbId).then(function (deal) {
+        if (!deal || String(deal.id) !== String(stored.dbId) || String(deal.agent_id) !== String(MallanAPI.user.id) ||
+            deal.representation_code !== 'tenant' || deal.property_address !== stored.context.property_address) {
+            throw new Error('Saved deal does not match this form.');
         }
-        if (step === 5) {
-            document.getElementById('commTenantEditBtn').classList.add('hidden');
-            document.getElementById('commTenantResubmitBtn').classList.add('hidden');
+        // Restore only verified address and same-tab client context; no other
+        // form inputs are reconstructed or treated as persisted.
+        var addr = document.getElementById('tenantStreetAddress');
+        var unit = document.getElementById('tenantUnitNumber');
+        var client = document.getElementById('tenantClientName');
+        if (addr && client && !addr.value && !client.value && (!unit || !unit.value)) {
+            addr.value = stored.context.street_address || deal.property_address;
+            if (unit && stored.context.street_address) unit.value = stored.context.unit_number || '';
+            client.value = stored.context.client_name || '';
+            var addressDisplay = document.getElementById('tenantAddressDisplay');
+            var unitDisplay = document.getElementById('tenantUnitDisplay');
+            if (addressDisplay) addressDisplay.textContent = addr.value;
+            if (unitDisplay) unitDisplay.textContent = unit && unit.value || '--';
+
+            var restore = function(id, value) {
+                var field = document.getElementById(id);
+                if (field) field.value = value == null ? '' : String(value);
+            };
+            var localDate = function(value) {
+                if (!value) return '';
+                var d = new Date(value);
+                if (Number.isNaN(d.getTime())) return '';
+                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            };
+            restore('commTenantName', stored.context.client_name);
+            restore('tenantContractDate', localDate(deal.contract_signed));
+            restore('tenantCloseDate', localDate(deal.contract_closed));
+            restore('commTenantFinalRent', deal.price_usd);
+            restore('commTenantAgentSplitPct', deal.split_percent);
+            // No persisted cooperating-side percentage or original rent-fee
+            // basis exists. Never substitute the worksheet's default values.
+            restore('commTenantOurSidePct', '');
+            restore('commTenantBasis', '');
+            restore('commTenantCommValue', '');
+            showToast('Saved deal loaded. Recorded fields restored; verify all unsupported worksheet terms before editing.', 'info');
         }
-    }, 200);
+        showTenantSavedDeal(deal.id, deal.status);
+    }).catch(function (err) {
+        showToast('Saved deal could not be verified: ' + (err.message || 'Unknown error'), 'warning');
+    });
 }
 
 function addTenantHistoryEntry(title, detail, icon, color) {
@@ -1487,23 +1391,26 @@ function manualSaveDraft() { submitTenantDeal(true); }
 //   - commission basis is months / percent / flat (commTenantBasis)
 //   - the separate, in-tab `submitTenantCommissionRequest()` already
 //     wires to the backend for the Commission tab and is untouched
-function submitTenantDeal(asDraft) {
+var tenantDealSaving = false;
+function submitTenantDeal(asDraft, commissionRequest) {
     var addr = (document.getElementById('tenantStreetAddress') || {}).value;
     var client = (document.getElementById('tenantClientName') || {}).value;
     if (!addr) { alert('Please search for a listing or enter a property address.'); return; }
     if (!client) { alert('Please enter the tenant client name.'); showTenantMainTab(3); return; }
 
-    var buttons = document.querySelectorAll('button[onclick="submitTenantDeal()"]');
+    var buttons = document.querySelectorAll('button[onclick="submitTenantDeal()"], button[onclick^="manualSaveDraft("], #commTenantSubmitBtn, #commTenantResubmitBtn, #commTenantEditBtn');
     var anyInFlight = false;
     buttons.forEach(function(b) { if (b.dataset && b.dataset.submitting === 'true') anyInFlight = true; });
-    if (anyInFlight) return; // double-submit guard
+    if (anyInFlight || tenantDealSaving) return; // one guard for both entry points
+    tenantDealSaving = true;
     buttons.forEach(function(b) { b.dataset.submitting = 'true'; b.disabled = true; });
 
     function release() {
+        tenantDealSaving = false;
         buttons.forEach(function(b) { b.dataset.submitting = 'false'; b.disabled = false; });
     }
 
-    if (typeof MallanAPI === 'undefined' || !MallanAPI.deals || typeof MallanAPI.deals.create !== 'function') {
+    if (typeof MallanAPI === 'undefined' || !MallanAPI.user || !MallanAPI.deals || typeof MallanAPI.deals.create !== 'function') {
         showToast('Cannot submit: CRM API client unavailable. Reload the page and try again.', 'error');
         release();
         return;
@@ -1514,20 +1421,21 @@ function submitTenantDeal(asDraft) {
     var propertyAddress = unit ? (addr + ', Unit ' + unit) : addr;
 
     // Prefer the most-recent priced rent field: final > offer > listed.
-    var rentRaw = val('tenantFinalRent') || val('tenantOfferRent') || val('tenantListRent');
+    var rentRaw = commissionRequest === true ? val('commTenantFinalRent') : (val('tenantFinalRent') || val('tenantOfferRent') || val('tenantListRent'));
     var monthlyRent = parseFloat(rentRaw) || null;
     var annualRentUsd = monthlyRent ? monthlyRent * 12 : null;
 
     // Commission tab fields (basis can be months | percent | flat).
     var commBasis = val('commTenantBasis') || 'months';
-    var commValueRaw = parseFloat(val('commTenantCommValue')) || null;
-    var ourSidePct = parseFloat(val('commTenantOurSidePct')) || null;
-    var agentSplitPct = parseFloat(val('commTenantAgentSplitPct')) || null;
+    var numeric = function (v) { return v !== '' && Number.isFinite(Number(v)) ? Number(v) : null; };
+    var commValueRaw = numeric(val('commTenantCommValue'));
+    var ourSidePct = numeric(val('commTenantOurSidePct'));
+    var agentSplitPct = numeric(val('commTenantAgentSplitPct'));
+    if (commissionRequest === true && (!(monthlyRent > 0) || commValueRaw === null || commValueRaw < 0 || [ourSidePct, agentSplitPct].some(function (n) { return n === null || n < 0 || n > 100; }))) {
+        showToast('Enter valid rent and commission terms before submitting.', 'error'); release(); return;
+    }
 
-    // Replicate the gross-commission formula from
-    // submitTenantCommissionRequest (line ~1184) so the header
-    // submit produces the same gross_commission_usd the canonical
-    // commission submit would produce.
+    // The header and commission section use the same rent basis and calculation.
     var grossUsd = null;
     if (monthlyRent && commValueRaw !== null) {
         if (commBasis === 'months') grossUsd = monthlyRent * commValueRaw;
@@ -1537,11 +1445,14 @@ function submitTenantDeal(asDraft) {
 
     // commission_rate_percent expressed as % of annual rent (matches
     // the existing handler's `commRatePct` definition at line ~1187).
-    var commRatePct = (annualRentUsd && grossUsd) ? (grossUsd / annualRentUsd) * 100 : null;
+    var commRatePct = (annualRentUsd && grossUsd !== null) ? (grossUsd / annualRentUsd) * 100 : null;
+    if (commissionRequest === true && (commRatePct === null || commRatePct < 0 || commRatePct > 100)) {
+        showToast('The commission rate cannot be stored with the entered terms. Review before submitting.', 'error'); release(); return;
+    }
 
     var agentFeeUsd = null;
     var companyFeeUsd = null;
-    if (grossUsd && ourSidePct !== null && agentSplitPct !== null) {
+    if (grossUsd !== null && ourSidePct !== null && agentSplitPct !== null) {
         var ourSideAmt = grossUsd * (ourSidePct / 100);
         agentFeeUsd = ourSideAmt * (agentSplitPct / 100);
         companyFeeUsd = ourSideAmt - agentFeeUsd;
@@ -1570,56 +1481,103 @@ function submitTenantDeal(asDraft) {
         catch (e) { /* ignore unparseable date */ }
     }
 
-    // PR-CRM.1b (2026-05-24) — context-scoped upsert. Mirror of the
-    // BUYER-DEAL-FORM fix for the same Codex P1 defect on PR #146
-    // commit f90b9e47 (this file, line 1475). PATCH only when the
-    // stored record's context matches the current form's context
-    // (representation_code + property_address + client_name);
-    // otherwise POST. sessionStorage is also cleared at logout in
-    // public/crm/js/core/api-client.js logout().
+    // Both form submissions use this exact saved Deal pointer. A context
+    // mismatch or unresolved prior save is not authorization to POST again.
     var currentContext = {
         representation_code: 'tenant',
         property_address: propertyAddress,
-        client_name: client
+        client_name: client,
+        street_address: addr,
+        unit_number: unit
     };
-    var stored = {};
-    try { stored = JSON.parse(sessionStorage.getItem('tenantDealRecord') || '{}'); } catch (e) { stored = {}; }
+    var stored = {}, legacy = {};
+    try {
+        stored = JSON.parse(sessionStorage.getItem('tenantDealRecord') || '{}');
+        legacy = JSON.parse(sessionStorage.getItem('tenantCommRequest') || '{}');
+    } catch (e) {
+        showToast('Cannot verify the previous save. Review Deals & Progress.', 'error'); release(); return;
+    }
     var canPatch = !!(stored.dbId && stored.context
         && stored.context.representation_code === currentContext.representation_code
         && stored.context.property_address === currentContext.property_address
         && stored.context.client_name === currentContext.client_name);
     var existingId = canPatch ? stored.dbId : null;
-
-    var promise = existingId
-        ? MallanAPI.deals.update(existingId, payload)
-        : MallanAPI.deals.create(payload);
-
-    promise.then(function(data) {
-        var dealId = (data && data.id) || existingId || null;
-        // When context mismatched, ignore stored.status — it belonged
-        // to a different deal. Only inherit prior status on real PATCH.
-        var dealStatus = (data && data.status) || (canPatch ? stored.status : null) || 'draft';
+    if (stored.pendingCreate || ((legacy.status || legacy.dbId) && (!legacy.dbId || String(legacy.dbId) !== String(stored.dbId || ''))) || (stored.dbId && !canPatch)) {
+        showToast('A saved or unconfirmed deal already exists in this tab. Review it in Deals & Progress; use New deal only for a different transaction.', 'warning');
+        release(); return;
+    }
+    var ownerId = String(MallanAPI.user.id);
+    if (!ownerId || ownerId === 'undefined' || (stored.ownerId && stored.ownerId !== ownerId)) {
+        showToast('Current user does not match the saved deal.', 'error'); release(); return;
+    }
+    // A 5xx/network failure can occur AFTER the server commits. Write an
+    // unknown-outcome guard before the POST; never retry an uncertain create.
+    if (!existingId) {
         try {
-            sessionStorage.setItem('tenantDealRecord', JSON.stringify({
-                dbId: dealId,
-                status: dealStatus,
-                updatedAt: new Date().toISOString(),
-                context: currentContext
-            }));
-        } catch (e) { /* sessionStorage may be unavailable */ }
-        // Say what the server did, not a presumed state: the create route answers with the deal's status.
-        var label = (existingId ? 'Tenant deal updated' : 'Tenant deal saved') + ' · status ' + dealStatus;
-        showToast(label + (dealId ? ' (#' + dealId + ')' : ''), 'success');
-        if (typeof addTenantHistoryEntry === 'function') {
-            addTenantHistoryEntry(label, 'Deal id ' + (dealId || '?') + ' · status ' + dealStatus, 'fa-save', 'green');
+            sessionStorage.setItem('tenantDealRecord', JSON.stringify({ pendingCreate: true, context: currentContext, ownerId: ownerId }));
+        } catch (e) {
+            showToast('Cannot preserve the save reference. No new deal was submitted.', 'error'); release(); return;
         }
-        release();
+    }
+    var verified = existingId ? MallanAPI.deals.get(existingId).then(function (deal) {
+        if (!deal || String(deal.id) !== String(existingId) || String(deal.agent_id) !== ownerId ||
+            deal.representation_code !== currentContext.representation_code || deal.property_address !== stored.context.property_address) {
+            throw new Error('Saved deal identity or ownership does not match.');
+        }
+        if (deal.status === 'approved' || deal.status === 'closed') throw new Error('Approved or closed requests are not editable.');
+        if (deal.status === 'submitted' && commissionRequest !== true) throw new Error('This request is already submitted. Use Edit Request in the commission section for corrections.');
+        if ((asDraft === true && deal.status !== 'draft') || deal.status === 'rejected') delete payload.status;
+        return deal;
+    }) : Promise.resolve(null);
+    return verified.then(function (prior) {
+        var promise = existingId
+            ? MallanAPI.deals.update(existingId, payload)
+            : MallanAPI.deals.create(payload);
+        return promise.then(function(data) {
+            if (!data || !/^[1-9]\d{0,18}$/.test(String(data.id)) ||
+                (existingId && String(data.id) !== String(existingId)) ||
+                ['draft','submitted','rejected','approved','closed'].indexOf(data.status) < 0) {
+                throw new Error('Server did not confirm the saved Deal id and status.');
+            }
+            // Retain the real id even if a later resubmission fails.
+            sessionStorage.setItem('tenantDealRecord', JSON.stringify({
+                dbId: data.id, status: data.status, updatedAt: new Date().toISOString(),
+                context: currentContext, ownerId: ownerId
+            }));
+            if (legacy.dbId && String(legacy.dbId) === String(data.id)) sessionStorage.removeItem('tenantCommRequest');
+            if (prior && prior.status === 'rejected' && asDraft !== true && data.status === 'rejected') {
+                return MallanAPI.deals.updateStatus(data.id, 'submitted').then(function(result) {
+                    if (!result || String(result.id) !== String(data.id) || result.status !== 'submitted') throw new Error('Server did not confirm resubmission.');
+                    return result;
+                });
+            }
+            return data;
+        });
+    }).then(function(data) {
+        var dealId = data.id;
+        var dealStatus = (data && data.status);
+        sessionStorage.setItem('tenantDealRecord', JSON.stringify({
+            dbId: dealId, status: dealStatus, updatedAt: new Date().toISOString(),
+            context: currentContext, ownerId: ownerId
+        }));
+        showTenantSavedDeal(dealId, dealStatus);
+        var label = (existingId ? 'Tenant deal updated' : 'Tenant deal saved') + ' · status ' + dealStatus;
+        showToast(label + ' (#' + dealId + ')', 'success');
+        if (typeof addTenantHistoryEntry === 'function') {
+            addTenantHistoryEntry(label, 'Deal id ' + dealId + ' · status ' + dealStatus, 'fa-save', 'green');
+        }
     }).catch(function(err) {
         console.error('[TenantDeal] submit failed:', err);
-        var msg = (err && err.message) ? err.message : 'unknown error';
-        showToast('Submit failed: ' + msg + '. Nothing was saved.', 'error');
-        release();
-    });
+        // An explicit 4xx refusal permits retry; 5xx/network/invalid response
+        // leaves the guard in place to prevent a blind duplicate create.
+        if (!existingId && err && Number(err.status) >= 400 && Number(err.status) < 500) {
+            try {
+                var current = JSON.parse(sessionStorage.getItem('tenantDealRecord') || '{}');
+                if (current.pendingCreate) sessionStorage.removeItem('tenantDealRecord');
+            } catch (e) { /* keep guard */ }
+        }
+        showToast('Save failed or status not confirmed: ' + (err && err.message || 'Unknown error') + '. Review Deals & Progress before retrying.', 'error');
+    }).finally(release);
 }
 
 // ═══════ INIT ═══════
@@ -1630,7 +1588,6 @@ document.addEventListener('DOMContentLoaded', function() {
     if (createDate) createDate.value = today;
     document.getElementById('tenantHistoryCreateDate').textContent = new Date().toLocaleString();
     document.getElementById('tenantLastUpdated').textContent = today;
-    checkTenantCommStatus();
     console.log('Tenant Deal Form initialized.');
 });
 </script>

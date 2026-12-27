@@ -1,7 +1,7 @@
 // /api/crm/commissions — GET: list, POST: record payment
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { requireAgentOrBroker, isAuthError, logAuditEvent } from "@/lib/auth";
+import { requireAgentOrBroker, requireBroker, isAuthError, logAuditEvent } from "@/lib/auth";
 import { assertWriteAllowed } from "@/lib/auth/readonly-guard";
 
 export async function GET(req: NextRequest) {
@@ -46,8 +46,9 @@ export async function POST(req: NextRequest) {
   const writeBlock = assertWriteAllowed();
   if (writeBlock) return writeBlock;
 
-  // Only broker can record commission payments
-  const auth = await requireAgentOrBroker(req);
+  // Only broker can record commission payments. A caller's supplied deal_id
+  // is not authorization to write receipt or payout evidence.
+  const auth = await requireBroker(req);
   if (isAuthError(auth)) return auth;
 
   let body: Record<string, unknown>;
