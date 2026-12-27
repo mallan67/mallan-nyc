@@ -605,7 +605,13 @@ export async function POST(req: NextRequest) {
     changes: { campaign_id, mode, subject, counts, audience_source: source,
       ...(mode === "live" ? { content_fingerprint: fingerprint, review_key: keyFor(reviewId),
         reviewed_count: audience.length, html_snapshot: html,
-        reviewed_audience: audience, reviewed_compose: composeSnapshot(body, subject, variant) } : {}) } as Prisma.InputJsonValue,
+        // Persist explicit JSON-safe fields; the Party interface itself does not
+        // implement Prisma's JSON index signature. Preserve the exact reviewed
+        // order, name, email and optional canonical client association.
+        reviewed_audience: audience.map(({ email, name, clientId }): Prisma.InputJsonObject => ({
+          email, name, ...(clientId !== undefined ? { clientId } : {}),
+        })),
+        reviewed_compose: composeSnapshot(body, subject, variant) } : {}) } satisfies Prisma.InputJsonObject,
     ip_address: ipAddress ?? null,
   };
   if (mode === "live") {
