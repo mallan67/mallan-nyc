@@ -44,7 +44,16 @@ jest.mock('@/lib/idx/trestle-mapper', () => ({
 }));
 jest.mock('@/lib/idx/db-to-public-dto', () => ({
   __esModule: true,
-  dbListingToPublicDTO: () => ({
+  dbListingToPublicDTO: (row: { features?: Record<string, unknown> }) => ({
+    moveInCosts: row.features?.MoveInCosts,
+    moveInCostsAmount: row.features?.MoveInCostsAmount,
+    moveInCostsComments: row.features?.MoveInCostsComments,
+    tenantPaysDescription: row.features?.TenantPaysDescription,
+    ongoingFees: row.features?.OngoingFees,
+    additionalFeeYN: row.features?.AdditionalFeeYN,
+    additionalFee: row.features?.AdditionalFee,
+    additionalFeeDescription: row.features?.AdditionalFeeDescription,
+    feeFrequency: row.features?.FeeFrequency,
     mlsId: 'SL-0004',
     url: '/listing/333-east-46th-street',
     listPrice: 765000,
@@ -353,6 +362,36 @@ describe('sale and rental listing email variants', () => {
     expect(json.html).not.toMatch(/1031|Cap Rate|investor-calculator|Do not print this|Purchase Structure/);
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
+  it('renders recorded rental disclosures, ignoring user-supplied campaign fee values', async () => {
+    const fees={AdditionalFeeYN:true,MoveInCostsAmount:200,MoveInCostsComments:'Recorded move-in charges',TenantPaysDescription:'Tenant-paid fees as disclosed',OngoingFees:'Recorded ongoing charge'};
+    mockFindUnique.mockResolvedValue({...baseRow,listing_id:'RL-TEST',listing_type:'rent',features:fees,raw_data:fees});
+    const res=await POST(post({listing_id:'RL-TEST',mode:'preview',rentalFeeDetails:[{label:'fake',value:'Invented charge'}]}));
+    expect(res.status).toBe(200);
+    const html=(await res.json()).html;
+    expect(html).toContain('Rental Fees &amp; Disclosures');
+    expect(html).toContain('$200.00');
+    expect(html).toContain('Recorded move-in charges');
+    expect(html).toContain('Recorded ongoing charge');
+    expect(html).not.toContain('Invented charge');
+  });
+  it('blocks flagged rental fees with no disclosure, including when a saved fee fails to reach the public DTO', async () => {
+    mockFindUnique.mockResolvedValue({...baseRow,listing_id:'RL-TEST',listing_type:'rent',features:{AdditionalFeeYN:true},raw_data:{AdditionalFeeYN:true}});
+    const missing=await POST(post({listing_id:'RL-TEST',mode:'preview'}));
+    expect(missing.status).toBe(422);
+    expect((await missing.json()).code).toBe('FARE_FEE_DISCLOSURE');
+    mockFindUnique.mockResolvedValue({...baseRow,listing_id:'RL-TEST',listing_type:'rent',features:{},raw_data:{AdditionalFeeYN:true,MoveInCostsAmount:200}});
+    expect((await POST(post({listing_id:'RL-TEST',mode:'preview'}))).status).toBe(422);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
+  it('does not distribute an unpublished listing', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED='true';
+    mockFindUnique.mockResolvedValue({...baseRow,status:'Incomplete'});
+    const body={listing_id:'SL-0004',recipients:[{email:'a@x.com'}]};
+    const preview=await (await POST(post({...body,mode:'preview'}))).json();
+    const live=await POST(post({...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:1}));
+    expect(live.status).toBe(422);
+    expect(mockSendEmail).not.toHaveBeenCalled();
+  });
   it('supports ordinary sale copy without implying a 1031 or investment opportunity', async () => {
     const res = await POST(post({ listing_id: 'SL-0004', mode: 'preview', campaign_style: 'sale' }));
     const json = await res.json();
@@ -446,6 +485,19 @@ describe('bounded live campaign identity and continuation', () => {
     const changed = await (await POST(post({...body,mode:'preview',subject:'Changed subject'}))).json();
     expect(changed.live_blocked_reason).toBeTruthy();
     expect((await POST(post({...live,subject:'Changed subject',review_id:changed.review_id,review_key:changed.review_key}))).status).toBe(409);
+    expect((await POST(post(live))).status).toBe(409);
+    expect(mockSendEmail).toHaveBeenCalledTimes(1);
+  });
+  it('treats a sanitized SMTP adapter exception as uncertain, not confirmed non-delivery', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED='true';
+    const events=journal();
+    const body={listing_id:'SL-0004',recipients:[{email:'a@x.com'},{email:'b@x.com'}]};
+    const preview=await (await POST(post({...body,mode:'preview'}))).json();
+    const live={...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:2};
+    mockSendEmail.mockResolvedValueOnce({success:false,error:'SMTP send failed'});
+    expect((await POST(post(live))).status).toBe(503);
+    expect(events.some(e=>e.action==='email:outcome_unverified')).toBe(true);
+    expect(events.some(e=>e.action==='email:campaign_completed')).toBe(false);
     expect((await POST(post(live))).status).toBe(409);
     expect(mockSendEmail).toHaveBeenCalledTimes(1);
   });

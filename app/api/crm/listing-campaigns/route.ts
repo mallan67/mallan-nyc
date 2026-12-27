@@ -39,6 +39,7 @@ import { scanRecordForFairHousing } from "@/lib/compliance/rls-enforcement";
 // longer imported here: the distribution decision now lives entirely inside
 // `evaluateCampaignDistributionGate`, so this route holds no gate logic of its own.
 import { evaluateCampaignDistributionGate } from "@/lib/compliance/campaign-distribution-gate";
+import { checkFeeDisclosure, isDisplayReadyStatus } from "@/lib/crm/fee-disclosure";
 import { dbListingToPublicDTO, type DbListing } from "@/lib/idx/db-to-public-dto";
 import { listingAttribution } from "@/lib/idx/public-attribution";
 import { investorListingEmail, type InvestorListingEmailData } from "@/lib/email/templates";
@@ -277,6 +278,32 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // The existing publish gate, not a marketing-only status rule. A draft may
+  // be prepared privately, but cannot become a live property advertisement.
+  if (mode === "live" && !isDisplayReadyStatus(row.status)) {
+    return NextResponse.json({ error: "Activate/publish this listing through its existing listing workspace before live marketing." }, { status: 422 });
+  }
+
+  // The published listing's canonical rental fee fields travel with every
+  // rental advertisement, rather than being retyped in the campaign. Apply the
+  // SAME fee rule as edit-save/status publication to saved and projected data.
+  const rawFees = obj(row.raw_data), storedFees = obj(row.features);
+  const displayFees = {
+    AdditionalFeeYN: dto.additionalFeeYN === true ||
+      [rawFees, storedFees].some(d => d.AdditionalFeeYN === true || d.AdditionalFeeYN === "true" ||
+        (Number.isFinite(Number(d.AdditionalFee)) && Number(d.AdditionalFee) > 0)),
+    AdditionalFee: dto.additionalFee,
+    AdditionalFeeDescription: dto.additionalFeeDescription,
+    MoveInCostsAmount: dto.moveInCostsAmount,
+    MoveInCostsComments: dto.moveInCostsComments,
+  };
+  if (rental) {
+    const feeCheck = [checkFeeDisclosure(rawFees), checkFeeDisclosure(storedFees), checkFeeDisclosure(displayFees)].find(c => !c.ok);
+    if (feeCheck) {
+      return NextResponse.json({ error: feeCheck.reason, code: "FARE_FEE_DISCLOSURE", field: "MoveInCostsAmount" }, { status: 422 });
+    }
+  }
+
   // ── Fair Housing scan on agent-composed free text ───────────────────────────
   const subject =
     typeof body.subject === "string" && body.subject.trim()
@@ -339,6 +366,7 @@ export async function POST(req: NextRequest) {
     sqft,
     propertyType: dto.propertyType ?? null,
     maintenance: rental ? null : strOrNull(body.maintenance),
+    rentalFeeDetails: rental ? rentalFeeDetails(dto) : undefined,
     currentRent: variant === "investor" ? strOrNull(body.currentRent) : null,
     leaseExpiration: variant === "investor" ? strOrNull(body.leaseExpiration) : null,
     // The template inserts the CTA URL RAW into an href, so escape it at the
@@ -566,6 +594,20 @@ export async function POST(req: NextRequest) {
         testAllowlist,
       });
 
+    // The shared SMTP adapter deliberately sanitizes provider exceptions to
+    // this generic text. It cannot prove non-acceptance (e.g. a lost response
+    // after DATA). Leave the reserved batch unconfirmed, never mark it failed
+    // and then allow an automatic retry or a new run over unknown recipients.
+    if (reservation && !result.success && result.error === "SMTP send failed") {
+      await prisma.auditEvent.create({ data: {
+        action: "email:outcome_unverified", entity_type: "email", entity_id: r.email,
+        user_type: auth.userType, user_id: auth.userId,
+        changes: { campaign_id, listing_id, mode, reason: "provider_outcome_unverified" } as Prisma.InputJsonValue,
+        ip_address: ipAddress ?? null,
+      } });
+      return NextResponse.json({ error: "Mail provider submission outcome is unverified. Delivery stopped; review the existing campaign before any further send.", campaign_id }, { status: 503 });
+    }
+
     let status: "sent" | "failed" | "skipped";
     let reason: string | undefined;
     if (result._dryRun) { status = "skipped"; reason = "dry_run"; skipped++; }
@@ -625,6 +667,26 @@ export async function POST(req: NextRequest) {
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+// Format existing public DTO facts only; do not infer who pays or sum amounts.
+function rentalFeeDetails(dto: ReturnType<typeof dbListingToPublicDTO>) {
+  const details: { label: string; value: string }[] = [];
+  const add = (label: string, value: unknown) => {
+    if (typeof value === "string" && value.trim() && !details.some(d => d.value === value.trim())) details.push({label, value: value.trim()});
+  };
+  const dollars = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? new Intl.NumberFormat("en-US", {style:"currency",currency:"USD",maximumFractionDigits:2}).format(value) : null;
+  add("Move-in costs", dto.moveInCosts);
+  add("Recorded move-in fee amount", dollars(dto.moveInCostsAmount));
+  add("Move-in fee details", dto.moveInCostsComments);
+  add("Tenant pays", dto.tenantPays);
+  add("Tenant fee details", dto.tenantPaysDescription);
+  add("Ongoing fees", dto.ongoingFees);
+  if (dto.additionalFee !== dto.moveInCostsAmount) add("Additional fee amount", dollars(dto.additionalFee));
+  add("Additional fee details", dto.additionalFeeDescription);
+  add("Fee frequency", dto.feeFrequency);
+  return details;
+}
 
 function dtoAddressLine(dto: ReturnType<typeof dbListingToPublicDTO>): string {
   const a = dto.address;
