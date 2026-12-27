@@ -161,7 +161,7 @@ const nonnegativeInt = (x: unknown): x is number => typeof x === "number" && Num
 function auditRow(db: CampaignDb, listingId: string, action: string, key: string, value: string) {
   return db.auditEvent.findFirst({
     where: { entity_type: "listing", entity_id: listingId, action, changes: { path: [key], equals: value } },
-    select: { id: true, changes: true }, orderBy: { id: "desc" },
+    select: { id: true, changes: true, user_id: true }, orderBy: { id: "desc" },
   });
 }
 
@@ -182,17 +182,59 @@ async function batchProgress(db: CampaignDb, listingId: string, runId: string, t
   return { offset: b.next_offset, sent: b.sent, failed: b.failed, skipped: b.skipped };
 }
 
-async function incompleteSameReview(db: CampaignDb, listingId: string, fingerprint: string, total: number) {
-  // Do not start another live run for this listing while a previous run is
-  // unfinished. Even a changed audience must not silently resend that work.
+type PendingLiveRun = { id: string | null; actor: string; changes: Record<string, unknown> };
+
+// One unfinished run per listing. Historical completed hash-based runs remain
+// closed; unknown starts fail closed, never create a second delivery authority.
+async function pendingLiveRun(db: CampaignDb, listingId: string): Promise<PendingLiveRun | null> {
   const start = await auditRow(db, listingId, "email:campaign_started", "mode", "live");
   if (!start) return null;
   const c = obj(start.changes);
-  const id = typeof c.campaign_id === "string" && RUN_ID_RE.test(c.campaign_id) ? c.campaign_id : null;
   const historicalId = typeof c.campaign_id === "string" ? c.campaign_id : null;
   if (historicalId && await auditRow(db, listingId, "email:campaign_completed", "campaign_id", historicalId)) return null;
-  if (!id || c.content_fingerprint !== fingerprint || c.reviewed_count !== total) return { id: null, progress: null };
-  return { id, progress: await batchProgress(db, listingId, id, total) };
+  return { id: historicalId && RUN_ID_RE.test(historicalId) ? historicalId : null,
+    actor: String(start.user_id ?? ""), changes: c };
+}
+
+async function progressForPending(db: CampaignDb, listingId: string, pending: PendingLiveRun, fingerprint: string, total: number) {
+  if (!pending.id || pending.changes.content_fingerprint !== fingerprint || pending.changes.reviewed_count !== total) return null;
+  return batchProgress(db, listingId, pending.id, total);
+}
+
+async function incompleteSameReview(db: CampaignDb, listingId: string, fingerprint: string, total: number) {
+  const pending = await pendingLiveRun(db, listingId);
+  if (!pending) return null;
+  return { id: pending.id, progress: await progressForPending(db, listingId, pending, fingerprint, total) };
+}
+
+// Immutable evidence of the precise approved composition, not a separate
+// contact/creative database. Only accepted compose keys are preserved. On
+// recovery the current canonical listing + rule gates render it again and
+// must match the original fingerprint before the next batch is allowed.
+function composeSnapshot(body: Record<string, unknown>, subject: string, variant: string) {
+  const snapshot: Record<string, string | number | string[]> = { subject, campaign_style: variant };
+  for (const key of ["headline","intro","locationBlurb","purchaseStructure","maintenance","currentRent","leaseExpiration"]) {
+    if (typeof body[key] === "string") snapshot[key] = body[key] as string;
+  }
+  if (Array.isArray(body.benefitBullets)) snapshot.benefitBullets = body.benefitBullets.map(String);
+  const sqft = parseMoney(body.sqft);
+  if (sqft !== null && sqft !== undefined) snapshot.sqft = sqft;
+  return snapshot;
+}
+
+type RecoveryOffer = { id: string; source: "upload" | "crm" | "saved_search"; audience: CampaignRecipient[];
+  compose: Record<string, unknown>; progress: BatchProgress };
+async function recoveryOffer(db: CampaignDb, listingId: string, pending: PendingLiveRun | null, actor: string): Promise<RecoveryOffer | null> {
+  if (!pending?.id || pending.actor !== actor) return null;
+  const c = pending.changes, source = c.audience_source;
+  if (source !== "upload" && source !== "crm" && source !== "saved_search") return null;
+  const {clean, received, invalid, duplicate} = normalizeRecipients(c.reviewed_audience);
+  const total = c.reviewed_count, compose = obj(c.reviewed_compose);
+  if (!nonnegativeInt(total) || !total || total !== received || total !== clean.length ||
+      invalid || duplicate || typeof compose.subject !== "string" || typeof compose.campaign_style !== "string") return null;
+  const progress = await batchProgress(db, listingId, pending.id, total);
+  if (!progress || progress.offset >= total) return null;
+  return {id:pending.id,source,audience:clean,compose:composeSnapshot(compose,compose.subject,compose.campaign_style),progress};
 }
 
 export async function POST(req: NextRequest) {
@@ -233,6 +275,20 @@ export async function POST(req: NextRequest) {
   // Public, compliant preview is not authority to perform a seller-side campaign.
   if ((caps.sourceClass === "mallan-local" || mode !== "preview") && !caps.mayManageMallanLocalListing) {
     return NextResponse.json(caps.mayViewHistory ? CAPABILITY_DENIED.SOURCE_OWNED : CAPABILITY_DENIED.ACCESS, { status: 403 });
+  }
+
+  // A reopened composer can recover the exact confirmed review even when a
+  // recipient is no longer selectable. Never expose another sender\'s snapshot.
+  const pendingPreview = mode === "preview" && caps.mayManageMallanLocalListing
+    ? await pendingLiveRun(prisma, listing_id) : null;
+  const offer = pendingPreview ? await recoveryOffer(prisma, listing_id, pendingPreview, String(auth.userId)) : null;
+  const requestedResume = mode === "preview" && typeof body.resume_review_id === "string" ? body.resume_review_id : null;
+  const recovering = requestedResume !== null;
+  if (recovering) {
+    if (!offer || offer.id !== requestedResume) {
+      return NextResponse.json({ error: "No confirmed reviewed campaign is available for recovery by this sender." }, { status: 409 });
+    }
+    body = { ...offer.compose, listing_id, mode, audience_source: offer.source, recipients: offer.audience };
   }
 
   // Prisma returns BigInt PKs; the DTO wants a string id. The listing's attribution below comes from where the listing comes from (the listing id and rls_eligible), as does the DTO's own
@@ -280,7 +336,7 @@ export async function POST(req: NextRequest) {
 
   // The existing publish gate, not a marketing-only status rule. A draft may
   // be prepared privately, but cannot become a live property advertisement.
-  if (mode === "live" && !isDisplayReadyStatus(row.status)) {
+  if ((mode === "live" || recovering) && !isDisplayReadyStatus(row.status)) {
     return NextResponse.json({ error: "Activate/publish this listing through its existing listing workspace before live marketing." }, { status: 422 });
   }
 
@@ -419,7 +475,7 @@ export async function POST(req: NextRequest) {
     });
     const emails = new Map(parties.map(c => [String(c.id), c.email.trim().toLowerCase()]));
     for (const r of clean) if (emails.get(r.clientId!) !== r.email) unavailable.add(r.email);
-    if (unavailable.size && !continuing) {
+    if (unavailable.size && !continuing && !recovering) {
       return NextResponse.json({ error: "CRM audience has changed or consent is no longer valid. Select recipients again." }, { status: 409 });
     }
   }
@@ -427,7 +483,7 @@ export async function POST(req: NextRequest) {
   // A continuation receives the exact reviewed list, including entries that
   // became ineligible meanwhile; they are skipped, never replaced. A fresh
   // review excludes suppressed addresses before calculating its audience.
-  const audience = (continuing ? clean : kept).slice().sort((a,b) => a.email.localeCompare(b.email));
+  const audience = (continuing || recovering ? clean : kept).slice().sort((a,b) => a.email.localeCompare(b.email));
   const allowed = new Set(kept.map(r => r.email));
   const fingerprint = createHash("sha256").update(JSON.stringify([
     String(auth.userId), listing_id, source, subject, html,
@@ -450,11 +506,17 @@ export async function POST(req: NextRequest) {
   // chunk with EXACT matching content and audience. Otherwise require review
   // of the unconfirmed run before repeating the same campaign.
   if (mode === "preview") {
-    const prior = caps.mayManageMallanLocalListing && audience.length > 0
-      ? await incompleteSameReview(prisma, listing_id, fingerprint, audience.length) : null;
-    const resume = prior?.id && prior.progress && prior.progress.offset < audience.length ? prior.progress : null;
-    const blocked = prior && !resume ? "An unfinished campaign is recorded for this listing. Resume its exact reviewed audience and content if confirmed, or check the unverified outcome before another send." : null;
-    reviewId = resume && prior?.id ? prior.id : randomUUID();
+    const priorProgress = pendingPreview && audience.length && pendingPreview.actor === String(auth.userId)
+      ? await progressForPending(prisma, listing_id, pendingPreview, fingerprint, audience.length) : null;
+    const resume = pendingPreview?.id && priorProgress && priorProgress.offset < audience.length ? priorProgress : null;
+    if (recovering && (!resume || pendingPreview?.id !== requestedResume)) {
+      return NextResponse.json({ error: "The listing, sender, or approved content changed. The previous run must be reconciled; do not resend it." }, { status: 409 });
+    }
+    const blocked = pendingPreview && !resume
+      ? offer ? "A confirmed unfinished campaign exists. Resume its recorded review rather than starting over."
+        : "An unfinished campaign is recorded for this listing. Check its unverified outcome before another send."
+      : null;
+    reviewId = resume && pendingPreview?.id ? pendingPreview.id : randomUUID();
     return NextResponse.json({
       mode,
       listing_id,
@@ -467,7 +529,10 @@ export async function POST(req: NextRequest) {
       resume_offset: resume?.offset || 0,
       prior_result: resume ? { sent: resume.sent, failed: resume.failed, skipped: resume.skipped } : null,
       live_blocked_reason: blocked,
-      review_recipients: caps.mayManageMallanLocalListing ? kept : [],
+      review_recipients: caps.mayManageMallanLocalListing ? (recovering ? audience : kept) : [],
+      audience_source: source,
+      ...(recovering && offer ? { reviewed_compose: offer.compose } : {}),
+      resume_offer: offer ? { review_id: offer.id, processed: offer.progress.offset, total: offer.audience.length } : null,
       max_recipients: MAX_CAMPAIGN_RECIPIENTS,
       live_enabled: process.env.CAMPAIGN_LIVE_SEND_ENABLED === "true" && caps.mayManageMallanLocalListing,
       test_address: caps.mayManageMallanLocalListing ? agentEmail : null,
@@ -539,7 +604,8 @@ export async function POST(req: NextRequest) {
     user_type: auth.userType, user_id: auth.userId,
     changes: { campaign_id, mode, subject, counts, audience_source: source,
       ...(mode === "live" ? { content_fingerprint: fingerprint, review_key: keyFor(reviewId),
-        reviewed_count: audience.length, html_snapshot: html } : {}) } as Prisma.InputJsonValue,
+        reviewed_count: audience.length, html_snapshot: html,
+        reviewed_audience: audience, reviewed_compose: composeSnapshot(body, subject, variant) } : {}) } as Prisma.InputJsonValue,
     ip_address: ipAddress ?? null,
   };
   if (mode === "live") {

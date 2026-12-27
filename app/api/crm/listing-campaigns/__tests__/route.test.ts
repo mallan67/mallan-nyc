@@ -8,6 +8,7 @@ const mockLeadFindMany = jest.fn<Promise<Array<{ email: string; last_unsubscribe
 const mockAuditFindMany = jest.fn().mockResolvedValue([]);
 const mockAuditFindFirst = jest.fn().mockResolvedValue(null);
 const mockRole = jest.fn(() => 'BROKER');
+const mockActorId = jest.fn(() => 1n);
 const mockExecuteRaw = jest.fn().mockResolvedValue(0);
 const mockAuditCreate = jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(undefined);
 const mockSendEmail = jest.fn();
@@ -27,7 +28,7 @@ jest.mock('@/lib/prisma', () => ({
 }));
 jest.mock('@/lib/auth', () => ({
   __esModule: true,
-  requireAgentOrBroker: async () => ({ userId: 1n, userType: 'agent', role: mockRole() }),
+  requireAgentOrBroker: async () => ({ userId: mockActorId(), userType: 'agent', role: mockRole() }),
   isAuthError: () => false,
 }));
 jest.mock('@/lib/auth/readonly-guard', () => ({ __esModule: true, assertWriteAllowed: () => null }));
@@ -44,7 +45,7 @@ jest.mock('@/lib/idx/trestle-mapper', () => ({
 }));
 jest.mock('@/lib/idx/db-to-public-dto', () => ({
   __esModule: true,
-  dbListingToPublicDTO: (row: { features?: Record<string, unknown> }) => ({
+  dbListingToPublicDTO: (row: { features?: Record<string, unknown>; list_price?: number }) => ({
     moveInCosts: row.features?.MoveInCosts,
     moveInCostsAmount: row.features?.MoveInCostsAmount,
     moveInCostsComments: row.features?.MoveInCostsComments,
@@ -56,7 +57,7 @@ jest.mock('@/lib/idx/db-to-public-dto', () => ({
     feeFrequency: row.features?.FeeFrequency,
     mlsId: 'SL-0004',
     url: '/listing/333-east-46th-street',
-    listPrice: 765000,
+    listPrice: row.list_price ?? 765000,
     bedroomsTotal: 1,
     bathroomsFull: 1,
     livingArea: 860,
@@ -124,6 +125,7 @@ beforeEach(() => {
   mockAuditFindMany.mockReset().mockResolvedValue([]);
   mockAuditFindFirst.mockReset().mockResolvedValue(null);
   mockRole.mockReturnValue('BROKER');
+  mockActorId.mockReturnValue(1n);
   mockAuditCreate.mockReset().mockResolvedValue(undefined);
   mockFhScan.mockReset().mockReturnValue([]);
   mockSendEmail.mockReset().mockImplementation(async (_to, _s, _h, _u, opts) =>
@@ -501,6 +503,44 @@ describe('bounded live campaign identity and continuation', () => {
     expect((await POST(post(live))).status).toBe(409);
     expect(mockSendEmail).toHaveBeenCalledTimes(1);
   });
+  it('recovers the exact recorded review and original content after an already-processed recipient unsubscribes', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED='true';
+    journal();
+    const body={listing_id:'SL-0004',subject:'Reviewed custom subject',intro:'Approved custom introduction',recipients:Array.from({length:11},(_,i)=>({email:`r${String(i).padStart(2,'0')}@x.com`}))};
+    const preview=await (await POST(post({...body,mode:'preview'}))).json();
+    const live={...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:11};
+    expect((await POST(post(live))).status).toBe(200);
+    mockAuditFindMany.mockResolvedValue([{entity_id:'r00@x.com',created_at:new Date()}]);
+    const reopened=await (await POST(post({listing_id:body.listing_id,mode:'preview'}))).json();
+    expect(reopened.resume_offer).toEqual({review_id:preview.review_id,processed:10,total:11});
+    const restored=await (await POST(post({listing_id:body.listing_id,mode:'preview',resume_review_id:preview.review_id}))).json();
+    expect(restored).toMatchObject({review_id:preview.review_id,review_key:preview.review_key,resume_offset:10,
+      reviewed_compose:{subject:body.subject,intro:body.intro},counts:{suppressed:1}});
+    expect(restored.review_recipients).toHaveLength(11);
+    const done=await (await POST(post({...restored.reviewed_compose,listing_id:body.listing_id,mode:'live',
+      audience_source:restored.audience_source,recipients:restored.review_recipients,review_id:restored.review_id,
+      review_key:restored.review_key,confirmedCount:11,batch_offset:restored.resume_offset}))).json();
+    expect(done.result).toEqual({sent:11,failed:0,skipped:0});
+    expect(done.progress.complete).toBe(true);
+    expect(mockSendEmail.mock.calls.map(c=>c[0]).filter(email=>email==='r00@x.com')).toHaveLength(1);
+    expect(mockSendEmail).toHaveBeenCalledTimes(11);
+  },12000);
+  it('does not expose a private pending review to another sender or resume stale listing facts', async () => {
+    process.env.CAMPAIGN_LIVE_SEND_ENABLED='true';
+    journal();
+    const body={listing_id:'SL-0004',recipients:Array.from({length:11},(_,i)=>({email:`r${String(i).padStart(2,'0')}@x.com`}))};
+    const preview=await (await POST(post({...body,mode:'preview'}))).json();
+    expect((await POST(post({...body,mode:'live',review_id:preview.review_id,review_key:preview.review_key,confirmedCount:11}))).status).toBe(200);
+    mockActorId.mockReturnValue(2n);
+    const other=await (await POST(post({listing_id:body.listing_id,mode:'preview'}))).json();
+    expect(other.resume_offer).toBeNull();
+    expect(other.review_recipients).toHaveLength(0);
+    expect((await POST(post({listing_id:body.listing_id,mode:'preview',resume_review_id:preview.review_id}))).status).toBe(409);
+    mockActorId.mockReturnValue(1n);
+    mockFindUnique.mockResolvedValue({...baseRow,list_price:800000});
+    expect((await POST(post({listing_id:body.listing_id,mode:'preview',resume_review_id:preview.review_id}))).status).toBe(409);
+    expect(mockSendEmail).toHaveBeenCalledTimes(10);
+  },12000);
   it('skips an address that unsubscribed between confirmed batches', async () => {
     process.env.CAMPAIGN_LIVE_SEND_ENABLED = 'true';
     journal();

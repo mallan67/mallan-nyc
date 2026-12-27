@@ -58,7 +58,8 @@
       listingSummary: null,
       recipients: [], candidates: [], uploaded: [], selected: Object.create(null),
       source: null, offset: 0, hasMore: false, unsupported: 0, maxRecipients: 250,
-      reviewKey: null, reviewId: null, resumeOffset: 0, liveBlockedReason: null, priorResult: null, liveEnabled: false, testAddress: null,
+      reviewKey: null, reviewId: null, resumeOffset: 0, liveBlockedReason: null, priorResult: null,
+      resumeOffer: null, reviewedCompose: null, liveEnabled: false, testAddress: null,
       counts: null,
       sendResult: null,
       busy: false,
@@ -169,10 +170,18 @@
     return '<label class="block text-[11px] font-semibold text-gray-600 mb-0.5">' + esc(label) + '</label>' + input;
   }
 
+  function resumeWork() {
+    var offer=state.resumeOffer;
+    if(offer) return '<div class="mb-3 p-3 border rounded bg-amber-50 text-xs">'+
+      '<b>Existing reviewed eblast:</b> '+esc(offer.processed)+' of '+esc(offer.total)+' already processed in confirmed batches. '+
+      '<button onclick="window._lcResume()" class="ml-2 px-2 py-1 bg-gray-800 text-white rounded"'+(state.busy?' disabled':'')+'>Review remaining work</button></div>';
+    return state.liveBlockedReason?'<p class="mb-3 text-xs text-amber-800">'+esc(state.liveBlockedReason)+'</p>':'';
+  }
+
   function renderCompose() {
     var s = state.listingSummary;
     var rental = state.listingSide === 'rent', investor = !rental && state.campaignStyle === 'investor';
-    return errorBanner() +
+    return errorBanner() + resumeWork() +
       '<div class="grid grid-cols-2 gap-4">' +
         '<div class="space-y-2">' +
           (state.listingSide === 'sale' ? '<label class="block text-[11px] font-semibold text-gray-600">Campaign type<select class="w-full border rounded px-2 py-1 text-xs" onchange="window._lcSetStyle(this.value)"><option value="sale"' + (!investor ? ' selected' : '') + '>Property for sale</option><option value="investor"' + (investor ? ' selected' : '') + '>Investor / 1031</option></select></label>' : '') +
@@ -249,6 +258,8 @@
       campaign.maxRecipients = data.max_recipients || 250;
       campaign.liveEnabled = !!data.live_enabled;
       campaign.testAddress = data.test_address || null;
+      campaign.resumeOffer = data.resume_offer || null;
+      campaign.liveBlockedReason = data.live_blocked_reason || null;
       if (nextStep === 2 && campaign.previewHtml) campaign.step = 2;
       render();
     }).catch(function (e) {
@@ -274,7 +285,7 @@
   }
   function renderRecipients() {
     var c = state.counts, n = selectedRecipients().length, busy = state.busy ? ' disabled' : '';
-    return errorBanner() +
+    return errorBanner() + resumeWork() +
       '<div class="space-y-3"><div><p class="text-sm font-semibold mb-2">Choose the audience for this listing</p>' +
       '<div class="flex flex-wrap gap-2"><button onclick="window._lcAudience(\'crm\',0)" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + busy + '>Select existing CRM clients</button>' +
       '<button onclick="window._lcAudience(\'saved_search\',0)" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + busy + '>Match saved searches</button></div></div>' +
@@ -333,7 +344,7 @@
       if(state!==current)return;setAudience(data,'upload',0);state.busy=false;render();
     }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;render();});
   };
-  window._lcBack = function(step) { if(!state || state.busy)return;state.step=step;state.error='';state.reviewKey=null;state.reviewId=null;state.resumeOffset=0;state.priorResult=null;state.liveBlockedReason=null;render(); };
+  window._lcBack = function(step) { if(!state || state.busy)return;state.step=step;state.error='';state.reviewKey=null;state.reviewId=null;state.resumeOffset=0;state.priorResult=null;state.reviewedCompose=null;state.liveBlockedReason=null;render(); };
   window._lcGoReview = function() {
     if(!state || state.busy)return;
     var rec=selectedRecipients(); if(!rec.length || rec.length>state.maxRecipients)return;
@@ -344,25 +355,42 @@
       state.busy=false;state.recipients=data.review_recipients || [];state.counts=data.counts;
       state.reviewKey=data.review_key;state.reviewId=data.review_id || null;
       state.resumeOffset=data.resume_offset || 0;state.priorResult=data.prior_result || null;
-      state.liveBlockedReason=data.live_blocked_reason || null;
+      state.liveBlockedReason=data.live_blocked_reason || null;state.resumeOffer=data.resume_offer || null;
+      state.reviewedCompose=data.reviewed_compose || null;
+      state.previewHtml=data.html || '';state.liveEnabled=!!data.live_enabled;
+      state.testAddress=data.test_address || null;state.sendResult=null;state.step=3;render();
+    }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;render();});
+  };
+  window._lcResume = function() {
+    if(!state || state.busy || !state.resumeOffer)return;
+    var current=state,offer=state.resumeOffer;state.busy=true;state.error='';render();
+    postJson('/api/crm/listing-campaigns',{listing_id:state.listingId,mode:'preview',resume_review_id:offer.review_id}).then(function(data){
+      if(state!==current)return;
+      if(!data.reviewed_compose || data.review_id!==offer.review_id || !Number.isInteger(data.resume_offset) || data.resume_offset<=0 ||
+        !Array.isArray(data.review_recipients) || data.review_recipients.length!==offer.total || !data.review_key)throw new Error('The recorded review could not be safely restored.');
+      state.busy=false;state.source=data.audience_source;state.reviewedCompose=data.reviewed_compose;
+      state.reviewId=data.review_id;state.reviewKey=data.review_key;state.resumeOffset=data.resume_offset;
+      state.recipients=data.review_recipients;state.counts=data.counts;state.priorResult=data.prior_result || null;
+      state.liveBlockedReason=data.live_blocked_reason || null;state.resumeOffer=data.resume_offer || null;
       state.previewHtml=data.html || '';state.liveEnabled=!!data.live_enabled;
       state.testAddress=data.test_address || null;state.sendResult=null;state.step=3;render();
     }).catch(function(e){if(state!==current)return;state.busy=false;state.error=e.message;render();});
   };
   function renderReview() {
     var r=state.sendResult,disabled=state.busy || !state.reviewKey || !state.recipients.length;
+    var preSendDisabled=disabled || state.resumeOffset>0;
     var liveDisabled=disabled || !state.reviewId || !state.liveEnabled || !!state.liveBlockedReason ||
       (r && r.mode==='live' && r.progress && r.progress.complete);
     var prior=state.priorResult;
-    return errorBanner() + '<div class="space-y-3"><p class="text-sm"><b>' + state.recipients.length + ' reviewed recipients</b> · ' + esc(state.listingId) + '</p>' +
+    return errorBanner() + (state.liveBlockedReason && state.resumeOffer ? resumeWork() : '') + '<div class="space-y-3"><p class="text-sm"><b>' + state.recipients.length + ' reviewed recipients</b> · ' + esc(state.listingId) + '</p>' +
       '<div class="max-h-28 overflow-auto border rounded p-2 text-xs">' + state.recipients.map(function(x){return '<p>'+esc(x.name)+' · '+esc(x.email)+'</p>';}).join('') + '</div>' +
       '<iframe title="Reviewed email" sandbox="" class="w-full h-64 border rounded" srcdoc="' + esc(state.previewHtml) + '"></iframe>' +
       (prior && state.resumeOffset ? '<div class="p-3 rounded bg-gray-50 border text-xs">'+state.resumeOffset+' of '+state.recipients.length+' processed in confirmed batches. '+prior.sent+' submitted · '+prior.failed+' failed · '+prior.skipped+' skipped.</div>':'') +
       (r ? '<div class="p-3 rounded bg-gray-50 border text-xs"><b>' + esc(r.mode) + ' result:</b> ' + r.result.sent + ' submitted · ' + r.result.failed + ' failed · ' + r.result.skipped + ' skipped. Submission is not inbox delivery.' +
        (r.progress ? ' ' + r.progress.processed + ' of ' + r.progress.total + ' processed.' : '') +
        (r.mode === 'test' ? ' Test activity is excluded from owner marketing reports.' : '') + '</div>' : '') +
-      '<div class="flex flex-wrap gap-2 items-center"><button onclick="window._lcSend(\'dry_run\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + (disabled?' disabled':'') + '>Dry run (no delivery)</button>' +
-      '<button onclick="window._lcSend(\'test\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + (disabled || !state.testAddress?' disabled':'') + '>Test to ' + esc(state.testAddress || 'my email') + '</button>' +
+      '<div class="flex flex-wrap gap-2 items-center"><button onclick="window._lcSend(\'dry_run\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + (preSendDisabled?' disabled':'') + '>Dry run (no delivery)</button>' +
+      '<button onclick="window._lcSend(\'test\')" class="px-3 py-2 bg-gray-800 text-white rounded text-xs"' + (preSendDisabled || !state.testAddress?' disabled':'') + '>Test to ' + esc(state.testAddress || 'my email') + '</button>' +
       '<button onclick="window._lcSend(\'live\')" class="px-3 py-2 bg-red-600 text-white rounded text-xs disabled:opacity-40"' + (liveDisabled?' disabled':'') + '>'+(state.resumeOffset?'Resume remaining reviewed eblast':'Send reviewed eblast')+'</button></div>' +
       (!state.liveEnabled?'<p class="text-xs text-amber-800">Live sending is disabled in this environment. No live email will be submitted.</p>':'') +
       (state.liveBlockedReason?'<p class="text-xs text-amber-800">'+esc(state.liveBlockedReason)+'</p>':'') +
@@ -372,8 +400,10 @@
   window._lcSend = function(mode) {
     if(!state || state.busy || !state.reviewKey || !state.recipients.length)return;
     if(mode==='live' && (!state.reviewId || !state.liveEnabled || state.liveBlockedReason || !confirm('Submit '+(state.recipients.length-state.resumeOffset)+' remaining recipients of this exact reviewed eblast?')))return;
+    if(mode!=='live' && state.resumeOffset>0)return;
     if(mode==='test' && (!state.testAddress || !confirm('Send one test to '+state.testAddress+'?')))return;
-    var current=state,body=bodyFromFields(mode);body.recipients=state.recipients.slice();body.audience_source=state.source;
+    var current=state,body=Object.assign({},state.reviewedCompose || bodyFromFields(mode),{listing_id:state.listingId,mode:mode});
+    body.recipients=state.recipients.slice();body.audience_source=state.source;
     body.review_key=state.reviewKey;body.review_id=state.reviewId;body.batch_offset=state.resumeOffset;
     body.confirmedCount=state.recipients.length;state.busy=true;state.error='';state.sendResult=null;render();
     function refreshActivity() {
@@ -401,7 +431,7 @@
             p.processed!==p.next_offset || p.complete!==(p.next_offset===p.total))throw new Error('Batch outcome unavailable.');
           state.resumeOffset=p.next_offset;
           if(!p.complete) {body.batch_offset=p.next_offset;render();next();return;}
-          state.reviewKey=null;state.reviewId=null;
+          state.reviewKey=null;state.reviewId=null;state.resumeOffer=null;state.liveBlockedReason=null;state.reviewedCompose=null;
         }
         state.busy=false;render();refreshActivity();
       }).catch(stop);

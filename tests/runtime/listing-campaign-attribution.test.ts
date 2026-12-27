@@ -17,7 +17,7 @@ jest.mock('@/lib/prisma', () => ({
   default: {
     listing: { findUnique: (a: unknown) => mockFindUnique(a) },
     lead: { findMany: async () => [] },
-    auditEvent: { create: async () => undefined },
+    auditEvent: { create: async () => undefined, findFirst: async () => null },
     agent: { findUnique: async () => ({ first_name: 'Maya', last_name: 'Allan', email: 'maya@mallan.nyc', phone: '646-258-4460', title: 'Licensed Real Estate Broker', role: 'BROKER' }) },
   },
 }));
