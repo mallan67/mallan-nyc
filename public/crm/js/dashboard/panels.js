@@ -27,7 +27,7 @@ var Panels = (function () {
     var c = _container(); c.innerHTML = UI.loading();
 
     Promise.all([
-      MallanAPI.deals.list({ limit: 200 }).catch(function () { return { deals: [] }; }),
+      MallanAPI.deals.list({ status: 'submitted', limit: 200 }).catch(function () { return { deals: [], unavailable: true }; }),
       Documents.listAll ? Documents.listAll().catch(function () { return []; }) : Promise.resolve([]),
       MallanAPI._fetch('/api/crm/referrals?limit=200').catch(function () { return { referrals: [] }; }),
       MallanAPI.listings.list({ limit: 200 }).catch(function () { return { listings: [] }; }),
@@ -49,25 +49,25 @@ var Panels = (function () {
       // Build queue items from 4 sources
       var items = [];
 
-      // 1. Pending commission payouts
-      deals.filter(function (d) {
-        var ps = (d.payoutStatus || d.payout_status || '').toLowerCase();
-        return ps === 'pending' || ps === 'submitted';
-      }).forEach(function (d) {
-        var agentName = agentMap[d.assignedAgentId || d.assigned_agent_id] || '';
+      // 1. Submitted Deal requests. Work from the actual Deal record; do
+      // not put a second approve / reject / payout mutation path here.
+      deals.filter(function (d) { return d.status === 'submitted'; }).forEach(function (d) {
+        var id = _numericDealId(d.id);
+        if (!id) return;
         items.push({
-          id: d.id,
+          id: id,
           type: 'payout',
-          typeLabel: 'Commission Payout',
+          typeLabel: 'Deal request review',
           typeColor: '#F59E0B',
-          typeIcon: 'fa-dollar-sign',
-          title: $(d.grossCommission || d.commission || 0) + ' — ' + E(d.address || d.title || 'Deal'),
-          subtitle: agentName ? 'Agent: ' + agentName + ' · Split: ' + $(d.splitAmount || d.split_amount || 0) : '',
-          date: d.created_at || d.createdAt || '',
-          age: _daysAgo(d.created_at || d.createdAt),
-          approveAction: "Panels._approvePayout('" + E(d.id) + "')",
-          rejectAction: "Panels._rejectPayout('" + E(d.id) + "')",
-          viewRoute: '/broker/finance/payouts',
+          typeIcon: 'fa-handshake',
+          title: E(d.property_address || ('Deal #' + id)),
+          subtitle: E(_dealKind(d) + ' · ' + (d.agent && d.agent.full_name || 'Agent not recorded') + ' · ' +
+            _dealNextAction(d, true)),
+          date: d.updated_at || d.created_at || '',
+          age: _daysAgo(d.updated_at || d.created_at),
+          approveAction: null,
+          rejectAction: null,
+          viewRoute: '/ops/deals/record/' + id,
         });
       });
 
@@ -157,7 +157,7 @@ var Panels = (function () {
 
       html += UI.statGrid([
         UI.statCard(items.length, 'Total Pending', 'fa-inbox', items.length > 0 ? '#F59E0B' : '#059669'),
-        UI.statCard(payoutCount, 'Commission Payouts', 'fa-dollar-sign', payoutCount > 0 ? '#F59E0B' : '#059669'),
+        UI.statCard(payoutCount, 'Deal requests to review', 'fa-dollar-sign', payoutCount > 0 ? '#F59E0B' : '#059669'),
         UI.statCard(docCount, 'Document Approvals', 'fa-file-signature', docCount > 0 ? '#7C3AED' : '#059669'),
         UI.statCard(compCount, 'Compliance Issues', 'fa-shield-alt', compCount > 0 ? '#DC2626' : '#059669'),
         UI.statCard(refCount, 'Referral Agreements', 'fa-exchange-alt', refCount > 0 ? '#2563EB' : '#059669'),
@@ -171,7 +171,7 @@ var Panels = (function () {
         { key: 'all', label: 'All (' + items.length + ')' },
         { key: 'urgent', label: 'Urgent (' + urgentCount + ')' },
         { key: 'overdue', label: 'Overdue (' + overdueCount + ')' },
-        { key: 'payout', label: 'Payouts (' + payoutCount + ')' },
+        { key: 'payout', label: 'Deal requests (' + payoutCount + ')' },
         { key: 'document', label: 'Documents (' + docCount + ')' },
         { key: 'compliance', label: 'Compliance (' + compCount + ')' },
         { key: 'referral', label: 'Referrals (' + refCount + ')' },
@@ -183,6 +183,8 @@ var Panels = (function () {
       html += '</div>';
 
       // Queue list
+      if (r[0].unavailable) html += '<p class="text-sm text-red-700">Deal requests could not be loaded; the queue is incomplete.</p>';
+      else if (Number(r[0].total) > deals.length) html += '<p class="text-sm text-amber-700">More submitted requests exist. <button class="underline" onclick="Router.navigate(\'/ops/deals\')">Open Deals &amp; Progress</button>.</p>';
       html += '<div id="approvalQueueList">';
       html += _renderApprovalItems(items, 'all');
       html += '</div>';
@@ -267,7 +269,7 @@ var Panels = (function () {
     Promise.all([
       MallanAPI.clients.list({ limit: 500 }).catch(function () { return { clients: [] }; }),
       MallanAPI.listings.list({ limit: 200 }).catch(function () { return { listings: [] }; }),
-      MallanAPI.deals.list({ limit: 200 }).catch(function () { return { deals: [] }; }),
+      MallanAPI.deals.list({ limit: 50 }).catch(function () { return { deals: [], unavailable: true }; }),
       MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
       MallanAPI._fetch('/api/crm/tasks').catch(function () { return { tasks: [] }; }),
       MallanAPI._fetch('/api/crm/leads?limit=200').catch(function () { return { leads: [] }; }),
@@ -290,7 +292,6 @@ var Panels = (function () {
 
       // ── Derived data ──────────────────────────────────────────────
       var unassignedLeads = leads.filter(function (l) { return !l.assignedAgentId && !l.assigned_agent_id; });
-      var pendingPayouts = deals.filter(function (d) { return d.payoutStatus === 'pending' || d.payout_status === 'pending'; });
 
       var expiringAgents = agents.filter(function (a) {
         var exp = a.license_expiry || a.licenseExpiry;
@@ -326,12 +327,6 @@ var Panels = (function () {
         var dom = l.DaysOnMarket || l.days_on_market || 0;
         var hasPriceChange = l.lastPriceChange || l.last_price_change;
         return dom >= 60 && !hasPriceChange;
-      });
-
-      var oldPayouts = pendingPayouts.filter(function (d) {
-        var created = d.createdAt || d.created_at;
-        if (!created) return false;
-        return (now - new Date(created)) / (1000 * 60 * 60 * 24) >= 7;
       });
 
       var todayShowings = tasks.filter(function (t) {
@@ -484,49 +479,10 @@ var Panels = (function () {
       }
       html += '</div></div>';
 
-      // ── COMMISSION PAYOUTS — working section ────────────────────────
-      html += '<div class="card">' +
-        '<div class="card-header"><h3><i class="fas fa-dollar-sign text-gold mr-2"></i>Commission Payouts</h3>' +
-          '<div class="flex gap-2">' +
-            '<button class="btn btn-sm btn-gold" onclick="window.open(\'/crm/buyer-deal\',\'_blank\')"><i class="fas fa-plus mr-1"></i>Buyer Deal</button>' +
-            '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/tenant-deal\',\'_blank\')"><i class="fas fa-plus mr-1"></i>Tenant Deal</button>' +
-            '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/broker/finance/payouts\')">View All</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="card-body">';
-      var allPayouts = deals.filter(function (d) {
-        var ps = (d.payoutStatus || d.payout_status || '').toLowerCase();
-        return ps === 'pending' || ps === 'submitted';
-      });
-      if (allPayouts.length === 0) {
-        html += '<p class="text-sm text-gray-400 py-3">No pending payouts</p>';
-      } else {
-        html += '<div class="space-y-2">';
-        allPayouts.slice(0, 8).forEach(function (d) {
-          var addr = d.address || d.property_address || d.property || 'Deal';
-          var gross = d.grossCommission || d.commission || d.gross_commission || 0;
-          var agName = '';
-          if (d.assignedAgentId || d.assigned_agent_id) {
-            var ag = agents.find(function (a) { return a.id === (d.assignedAgentId || d.assigned_agent_id); });
-            agName = ag ? (ag.full_name || ag.name || '') : '';
-          }
-          html += '<div class="flex items-center gap-3 p-2 rounded-lg hover:bg-gray-50">' +
-            '<div class="flex-1 min-w-0">' +
-              '<p class="text-sm font-medium truncate">' + E(addr) + '</p>' +
-              '<p class="text-xs text-gray-500">' + $(gross) + (agName ? ' — ' + E(agName) : '') + '</p>' +
-            '</div>' +
-            '<div class="flex gap-1">' +
-              '<button class="btn btn-sm btn-gold" onclick="Panels._approvePayout(\'' + E(d.id || '') + '\');setTimeout(function(){Panels.brokerDashboard()},500)">Approve</button>' +
-              '<button class="btn btn-sm btn-outline" style="color:#DC2626;border-color:#DC2626" onclick="Panels._rejectPayout(\'' + E(d.id || '') + '\');setTimeout(function(){Panels.brokerDashboard()},500)">Reject</button>' +
-            '</div>' +
-          '</div>';
-        });
-        if (allPayouts.length > 8) {
-          html += '<p class="text-xs text-gray-400 text-center mt-2">+ ' + (allPayouts.length - 8) + ' more — <span class="cursor-pointer text-gold hover:underline" onclick="Router.navigate(\'/broker/finance/payouts\')">view all</span></p>';
-        }
-        html += '</div>';
-      }
-      html += '</div></div>';
+      // ── DEAL PROGRESS — links into the same work, no revenue totals ──
+      html += '<div class="card"><div class="card-header"><h3><i class="fas fa-handshake text-gold mr-2"></i>Deal progress</h3>' +
+        '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/ops/deals\')">Open Deals &amp; Progress</button></div>' +
+        '<div class="card-body">' + dealProgressSummary(r[2].unavailable ? null : deals, true, r[2].total) + '</div></div>';
 
       // ── SYSTEM STATUS — compact one-liner ──────────────────────────
       var idxOk = idxStatus && (idxStatus.connected || idxStatus.status === 'ok' || idxStatus.status === 'connected');
@@ -625,13 +581,9 @@ var Panels = (function () {
     Promise.all([
       MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
       MallanAPI.listings.list({ limit: 500 }).catch(function () { return { listings: [] }; }),
-      MallanAPI.deals.list({ limit: 200 }).catch(function () { return { deals: [] }; }),
-      MallanAPI._fetch('/api/crm/referrals?limit=500').catch(function () { return { referrals: [] }; }),
     ]).then(function (r) {
       var agents = r[0].agents || [];
       var allListings = r[1].listings || [];
-      var allDeals = r[2].deals || [];
-      var allReferrals = r[3].referrals || [];
 
       // Build per-agent stats
       agents.forEach(function (a) {
@@ -641,11 +593,6 @@ var Panels = (function () {
                  String(l.assigned_agent_id || '') === aid ||
                  String(l.agent_id || '') === aid;
         });
-        var myDeals = allDeals.filter(function (d) {
-          return String(d.assignedAgentId || '') === aid ||
-                 String(d.assigned_agent_id || '') === aid;
-        });
-        var closedDeals = myDeals.filter(function (d) { return d.stage === 'closed' || d.status === 'closed'; });
         a._activeListings = myListings.filter(function (l) { return l.status === 'Active' || l.status === 'active'; });
         a._offerListings = myListings.filter(function (l) { return l.status === 'Pending' || l.status === 'pending' || l.status === 'offer'; });
         a._contractListings = myListings.filter(function (l) { return l.status === 'ActiveUnderContract' || l.status === 'contract'; });
@@ -653,14 +600,7 @@ var Panels = (function () {
         a._expiredListings = myListings.filter(function (l) { return l.status === 'Expired'; });
         a._holdListings = myListings.filter(function (l) { return l.status === 'Hold'; });
         a._withdrawnListings = myListings.filter(function (l) { return l.status === 'Withdrawn'; });
-        a._closedSales = closedDeals.filter(function (d) { return d.dealType === 'sale' || d.deal_type === 'sale'; });
-        a._closedRentals = closedDeals.filter(function (d) { return d.dealType === 'rental' || d.deal_type === 'rental'; });
-        a._ytdGCI = closedDeals.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
         a._allListings = myListings;
-        a._allDeals = myDeals;
-        a._referrals = allReferrals.filter(function (ref) {
-          return ref.our_agent_id === aid || ref.assigned_agent_id === aid;
-        });
       });
 
       var html = '<div class="space-y-4">';
@@ -718,8 +658,6 @@ var Panels = (function () {
     var ceComplete = ceHrs >= 22.5;
     var splitPct = a.sale_split || a.saleSplit || 0;
     var splitDisplay = splitPct > 1 ? splitPct + '%' : (splitPct > 0 ? Math.round(splitPct * 100) + '%' : '—');
-    var activeDeals = (a._allDeals || []).filter(function (d) { return d.stage !== 'closed' && d.status !== 'closed'; }).length;
-    var refCount = (a._referrals || []).length;
 
     return '<div class="border rounded-lg overflow-hidden agent-roster-card" data-name="' + E(name.toLowerCase()) + '" data-role="' + E(role) + '">' +
       '<div class="cursor-pointer hover:bg-gray-50 transition px-5 py-4" onclick="Panels._toggleAgentCard(' + idx + ')">' +
@@ -743,7 +681,6 @@ var Panels = (function () {
           '<div>Perm Off <span class="text-red-600 font-semibold">' + (a._withdrawnListings || []).length + '</span></div>' +
           '<div>Total <span class="text-gray-700 font-semibold">' + (a._allListings || []).length + '</span></div>' +
           '<div class="hidden sm:block">Split <span class="text-gray-700">' + splitDisplay + '</span></div>' +
-          '<div class="hidden sm:block">Deals <span class="text-gray-700">' + activeDeals + '</span></div>' +
         '</div>' +
       '</div>' +
       // Expanded panel
@@ -761,9 +698,8 @@ var Panels = (function () {
           // Tabs
           '<div class="flex gap-1 mb-3 border-b">' +
             '<button onclick="Panels._agentTab(this,' + idx + ',\'listings\')" class="agent-view-tab px-3 py-1.5 text-xs font-semibold border-b-2 border-gold text-gold"><i class="fas fa-list mr-1"></i> Listings</button>' +
-            '<button onclick="Panels._agentTab(this,' + idx + ',\'commissions\')" class="agent-view-tab px-3 py-1.5 text-xs font-semibold text-gray-500 border-b-2 border-transparent hover:text-gray-700"><i class="fas fa-dollar-sign mr-1"></i> Commissions</button>' +
-            '<button onclick="Panels._agentTab(this,' + idx + ',\'disclosures\')" class="agent-view-tab px-3 py-1.5 text-xs font-semibold text-gray-500 border-b-2 border-transparent hover:text-gray-700"><i class="fas fa-file-signature mr-1"></i> Disclosures</button>' +
-            '<button onclick="Panels._agentTab(this,' + idx + ',\'referrals\')" class="agent-view-tab px-3 py-1.5 text-xs font-semibold text-gray-500 border-b-2 border-transparent hover:text-gray-700"><i class="fas fa-exchange-alt mr-1"></i> Referrals</button>' +
+            (_numericDealId(a.id) ? '<button onclick="Router.navigate(\'/ops/deals/agent/' + _numericDealId(a.id) + '\')" class="px-3 py-1.5 text-xs font-semibold text-gold hover:underline">Deals &amp; documents</button>' : '') +
+            '<button onclick="Router.navigate(\'/broker/leads/referrals\')" class="px-3 py-1.5 text-xs font-semibold text-gold hover:underline">Referral agreements</button>' +
           '</div>' +
           // Tab content
           '<div id="agentTabContent_' + idx + '">' + _agentListingsView(a, idx) + '</div>' +
@@ -861,141 +797,6 @@ var Panels = (function () {
     if (container) container.innerHTML = _agentListingsView(a, agentIdx);
   }
 
-  function _agentCommissionsView(a) {
-    var deals = a._allDeals || [];
-    var closed = deals.filter(function (d) { return d.stage === 'closed' || d.status === 'closed'; });
-    var pending = deals.filter(function (d) { return d.stage !== 'closed' && d.status !== 'closed'; });
-    var totalGross = closed.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
-    var totalSplit = closed.reduce(function (s, d) { return s + (d.splitAmount || d.split_amount || 0); }, 0);
-    var splitPct = a.saleSplit || a.sale_split || a.rentalSplit || a.rental_split || 0;
-
-    var html = '<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">' +
-      '<div class="bg-green-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">YTD Earned</p><p class="text-lg font-bold text-green-600">' + $(totalGross) + '</p></div>' +
-      '<div class="bg-blue-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Pending</p><p class="text-lg font-bold text-blue-600">' + pending.length + '</p></div>' +
-      '<div class="bg-gray-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Split</p><p class="text-lg font-bold text-gray-700">' + (splitPct > 1 ? splitPct : Math.round(splitPct * 100)) + '%</p></div>' +
-      '<div class="bg-purple-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Deals Closed</p><p class="text-lg font-bold text-purple-600">' + closed.length + '</p></div>' +
-    '</div>';
-
-    if (deals.length === 0) {
-      html += '<p class="text-sm text-gray-400 text-center py-4">No commission data to display.</p>';
-    } else {
-      html += '<div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Property</th><th class="text-left px-3 py-2">Close Date</th>' +
-        '<th class="text-right px-3 py-2">Sale Price</th><th class="text-right px-3 py-2">Gross</th>' +
-        '<th class="text-right px-3 py-2">Agent Split</th><th class="text-left px-3 py-2">Status</th>' +
-      '</tr></thead><tbody>';
-      deals.forEach(function (d) {
-        html += '<tr class="border-b hover:bg-gray-50">' +
-          '<td class="px-3 py-2 text-sm">' + E(d.address || d.title || 'Deal') + '</td>' +
-          '<td class="px-3 py-2 text-xs">' + D(d.closeDate || d.close_date) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(d.amount || d.price) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right font-bold">' + $(d.grossCommission || d.commission) + '</td>' +
-          '<td class="px-3 py-2 text-right">' +
-            '<div class="flex items-center justify-end gap-1">' +
-              '<input type="number" class="form-input text-sm w-20 py-0.5 px-1 text-right text-green-600 font-semibold" value="' + (d.splitAmount || d.split_amount || 0) + '" min="0" step="0.01" id="agentSplitInput_' + E(d.id) + '">' +
-              '<span class="text-[10px] text-gray-400">' + ((d.grossCommission || d.commission || 0) > 0 ? Math.round(((d.splitAmount || d.split_amount || 0) / (d.grossCommission || d.commission || 1)) * 100) + '%' : '') + '</span>' +
-              '<button class="text-gray-400 hover:text-gold text-xs px-1" onclick="Panels._saveAgentSplit(\'' + E(d.id) + '\')"><i class="fas fa-save"></i></button>' +
-            '</div>' +
-          '</td>' +
-          '<td class="px-3 py-2">' + UI.statusBadge(d.payoutStatus || d.payout_status || d.stage || 'pending') + '</td>' +
-        '</tr>';
-      });
-      html += '</tbody></table></div>';
-    }
-    return html;
-  }
-
-  function _agentDisclosuresView(a) {
-    var html = '<p class="text-xs text-gray-500 mb-3">Required disclosures per deal. All must be uploaded before closing.</p>';
-    // Placeholder — will show real data when documents are wired
-    html += '<div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-      '<th class="text-left px-3 py-2">Property</th><th class="text-left px-3 py-2">Status</th>' +
-      '<th class="text-center px-2 py-2" title="Agency Disclosure">DOS-2105</th>' +
-      '<th class="text-center px-2 py-2" title="Property Condition Disclosure">PCDS</th>' +
-      '<th class="text-center px-2 py-2" title="Fair Housing Notice">Fair Hsg</th>' +
-      '<th class="text-center px-2 py-2" title="Commission Negotiability">Comm. Neg.</th>' +
-      '<th class="text-center px-2 py-2" title="Rep Agreement">Rep Agmt</th>' +
-      '<th class="text-center px-2 py-2" title="Gate Status">Gate</th>' +
-    '</tr></thead><tbody>';
-
-    var deals = a._allDeals || [];
-    if (deals.length === 0) {
-      html += '<tr><td colspan="8" class="px-3 py-6 text-center text-sm text-gray-400">No deals with disclosure requirements yet.</td></tr>';
-    } else {
-      deals.forEach(function (d) {
-        // Show placeholder checks — real data comes from Documents API
-        var check = '<i class="fas fa-check-circle text-green-500 text-xs"></i>';
-        var missing = '<i class="fas fa-times-circle text-red-400 text-xs"></i>';
-        var pending = '<i class="fas fa-clock text-yellow-500 text-xs"></i>';
-        var gate = (d.stage === 'closed' || d.status === 'closed') ? '<span class="text-[10px] font-bold text-green-600">CLEAR</span>' : '<span class="text-[10px] font-bold text-yellow-600">PENDING</span>';
-        html += '<tr class="border-b">' +
-          '<td class="px-3 py-2 text-xs">' + E(d.address || d.title || 'Deal') + '</td>' +
-          '<td class="px-3 py-2">' + UI.statusBadge(d.stage || d.status || 'active') + '</td>' +
-          '<td class="text-center px-2 py-2">' + check + '</td>' +
-          '<td class="text-center px-2 py-2">' + pending + '</td>' +
-          '<td class="text-center px-2 py-2">' + check + '</td>' +
-          '<td class="text-center px-2 py-2">' + check + '</td>' +
-          '<td class="text-center px-2 py-2">' + missing + '</td>' +
-          '<td class="text-center px-2 py-2">' + gate + '</td>' +
-        '</tr>';
-      });
-    }
-    html += '</tbody></table></div>';
-    html += '<div class="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">' +
-      '<p class="text-xs text-amber-800"><i class="fas fa-exclamation-triangle mr-1"></i> <strong>Gate Rule:</strong> Deal cannot close until all required disclosures are uploaded.</p></div>';
-    return html;
-  }
-
-  function _agentReferralsView(a) {
-    var refs = a._referrals || [];
-    var aid = a.id;
-    var incoming = refs.filter(function (r) { return r.assigned_agent_id === aid; });
-    var outgoing = refs.filter(function (r) { return r.our_agent_id === aid && r.assigned_agent_id !== aid; });
-    var totalFee = refs.reduce(function (s, r) { return s + (r.fee_amount || r.feeAmount || 0); }, 0);
-
-    var html = '<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">' +
-      '<div class="bg-gray-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Total</p><p class="text-lg font-bold text-gray-800">' + refs.length + '</p></div>' +
-      '<div class="bg-green-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Incoming</p><p class="text-lg font-bold text-green-600">' + incoming.length + '</p></div>' +
-      '<div class="bg-blue-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Outgoing</p><p class="text-lg font-bold text-blue-600">' + outgoing.length + '</p></div>' +
-      '<div class="bg-purple-50 rounded-lg p-3 text-center"><p class="text-xs text-gray-500">Net Fee</p><p class="text-lg font-bold text-purple-600">' + $(totalFee) + '</p></div>' +
-    '</div>';
-
-    if (refs.length === 0) {
-      html += '<p class="text-sm text-gray-400 text-center py-4">No referrals for this agent.</p>';
-    } else {
-      html += '<div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Date</th>' +
-        '<th class="text-left px-3 py-2">Partner</th>' +
-        '<th class="text-left px-3 py-2">Direction</th>' +
-        '<th class="text-left px-3 py-2">Client</th>' +
-        '<th class="text-left px-3 py-2">Type</th>' +
-        '<th class="text-right px-3 py-2">Fee %</th>' +
-        '<th class="text-right px-3 py-2">Fee Amount</th>' +
-        '<th class="text-left px-3 py-2">Status</th>' +
-      '</tr></thead><tbody>';
-      refs.forEach(function (r) {
-        var isIncoming = r.assigned_agent_id === aid;
-        var dirBadge = isIncoming
-          ? '<span class="px-2 py-0.5 bg-green-100 text-green-700 rounded text-xs font-semibold">Incoming</span>'
-          : '<span class="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-xs font-semibold">Outgoing</span>';
-        html += '<tr class="border-b hover:bg-gray-50">' +
-          '<td class="px-3 py-2 text-xs">' + D(r.created_at || r.createdAt || r.date) + '</td>' +
-          '<td class="px-3 py-2 text-sm">' + E(r.partner_name || r.partnerName || r.partner_brokerage || '-') + '</td>' +
-          '<td class="px-3 py-2">' + dirBadge + '</td>' +
-          '<td class="px-3 py-2 text-sm">' + E(r.client_name || r.clientName || '-') + '</td>' +
-          '<td class="px-3 py-2 text-xs">' + E(r.referral_type || r.type || '-') + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + (r.fee_percent || r.feePercent || '-') + (r.fee_percent || r.feePercent ? '%' : '') + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right font-bold">' + $(r.fee_amount || r.feeAmount || 0) + '</td>' +
-          '<td class="px-3 py-2">' + UI.statusBadge(r.status || 'pending') + '</td>' +
-        '</tr>';
-      });
-      html += '</tbody></table></div>';
-    }
-
-    html += '<div class="mt-3"><button class="btn btn-sm btn-gold" onclick="Router.navigate(\'/broker/leads/referrals\')"><i class="fas fa-plus mr-1"></i> Add Referral</button></div>';
-    return html;
-  }
-
   function _toggleAgentCard(idx) {
     var panel = document.getElementById('agentPanel_' + idx);
     var chevron = document.getElementById('agentChevron_' + idx);
@@ -1021,9 +822,6 @@ var Panels = (function () {
 
     switch (tab) {
       case 'listings': container.innerHTML = _agentListingsView(a, idx); break;
-      case 'commissions': container.innerHTML = _agentCommissionsView(a); break;
-      case 'disclosures': container.innerHTML = _agentDisclosuresView(a); break;
-      case 'referrals': container.innerHTML = _agentReferralsView(a); break;
     }
   }
 
@@ -3737,283 +3535,74 @@ var Panels = (function () {
   }
 
   // ─── Referral Tracking ───────────────────────────────────────────────
+  var _referralScope = null;
+  function _currentReferralScope() {
+    var id = _numericDealId(Store.getEffectiveAgentId());
+    return id && Permissions.can('create_referral') ? (Permissions.canSeeBrokerConsole() ? 'broker:' : 'producer:') + id : null;
+  }
   function referralTracking() {
-    CRM.setPanelTitle('Referral Tracking');
+    CRM.setPanelTitle('Referral Agreements');
     var c = _container(); c.innerHTML = UI.loading();
-
-    MallanAPI._fetch('/api/crm/referrals?limit=200').then(function (data) {
-      var referrals = data.referrals || [];
-      var now = new Date();
-      var year = now.getFullYear();
-
-      // Filter by year (stored on window for year-filter interaction)
-      window._refYear = year;
-      window._refAll = referrals;
-
-      _renderReferralPanel(c, referrals, year);
-    }).catch(function () {
-      c.innerHTML = '<div class="space-y-4">' +
-        UI.sectionHeader('Referral Tracking', 'Incoming & outgoing referrals') +
-        UI.emptyState('fa-exchange-alt', 'No referrals yet', '<button class="btn btn-sm btn-gold" onclick="Panels._addReferral()"><i class="fas fa-plus"></i> New Referral</button>') +
-      '</div>';
+    var path = Router.currentPath();
+    var scope = _currentReferralScope();
+    var state = { path: path, scope: scope, records: [] };
+    _referralScope = state;
+    if (!scope) { c.innerHTML = UI.emptyState('fa-lock', 'Referral scope is unavailable.'); return; }
+    return MallanAPI._fetch('/api/crm/referrals?limit=500').then(function (data) {
+      if (Router.currentPath() !== path || _referralScope !== state || _currentReferralScope() !== scope) return;
+      if (!data || !Array.isArray(data.referrals)) throw new Error('Referral data is incomplete.');
+      // The legacy AuditEvent reader owns access; do not broaden it using display names.
+      state.records = Permissions.canSeeBrokerConsole() ? data.referrals : data.referrals.filter(function (r) { return String(r.record_owner_id) === String(Store.getEffectiveAgentId()); });
+      _renderReferralPanel(c, state.records);
+    }).catch(function (err) {
+      if (Router.currentPath() !== path || _referralScope !== state || _currentReferralScope() !== scope) return;
+      c.innerHTML = '<div class="card p-4"><p class="text-red-700">Unable to load referral agreements: ' +
+        E(err.message || 'Unknown error') + '</p><button class="btn btn-outline" onclick="Panels.referralTracking()">Retry</button></div>';
     });
   }
 
-  function _renderReferralPanel(c, allReferrals, year) {
-    var referrals = allReferrals.filter(function (r) {
-      var d = new Date(r.created_at || r.createdAt || r.date);
-      return d.getFullYear() === year;
-    });
-
-    var incoming = referrals.filter(function (r) { return (r.direction || 'incoming') === 'incoming'; });
-    var outgoing = referrals.filter(function (r) { return (r.direction || '') === 'outgoing'; });
-
-    var feesWeOwe = outgoing.reduce(function (s, r) { return s + (r.feeAmount || r.fee_amount || 0); }, 0);
-    var feesOwedToUs = incoming.reduce(function (s, r) { return s + (r.feeAmount || r.fee_amount || 0); }, 0);
-    var netBalance = feesOwedToUs - feesWeOwe;
-
-    // Year options
-    var years = {};
-    allReferrals.forEach(function (r) {
-      var y = new Date(r.created_at || r.createdAt || r.date).getFullYear();
-      if (y) years[y] = true;
-    });
-    years[new Date().getFullYear()] = true;
-    var yearOpts = Object.keys(years).sort().reverse().map(function (y) {
-      return '<option value="' + y + '"' + (parseInt(y) === year ? ' selected' : '') + '>' + y + '</option>';
-    }).join('');
-
-    var html = '<div class="space-y-4">';
-
-    // Header
-    html += '<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">' +
-      '<div class="flex items-center gap-3">' +
-        '<h3 class="text-lg font-bold text-gray-900">Referral Tracking</h3>' +
-        '<select class="form-input form-select text-sm" style="width:auto" onchange="Panels._filterReferralYear(this.value)">' + yearOpts + '</select>' +
-      '</div>' +
-      '<button class="btn btn-sm btn-gold" onclick="Panels._addReferral()"><i class="fas fa-plus mr-1"></i> Add Referral</button>' +
-    '</div>';
-
-    // Stat cards
-    html += UI.statGrid([
-      UI.statCard(referrals.length, 'Total Referrals', 'fa-exchange-alt', '#2563EB'),
-      UI.statCard($(feesWeOwe), 'Fees We Owe', 'fa-arrow-up', '#DC2626'),
-      UI.statCard($(feesOwedToUs), 'Fees Owed To Us', 'fa-arrow-down', '#059669'),
-      UI.statCard($(netBalance), 'Net Balance', 'fa-balance-scale', netBalance >= 0 ? '#059669' : '#DC2626'),
-    ]);
-
-    // Referral table headers (shared)
-    var _refTableHeaders = function (dirLabel) {
-      return '<div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Date</th>' +
-        '<th class="text-left px-3 py-2">' + dirLabel + '</th>' +
-        '<th class="text-left px-3 py-2">Our Agent</th>' +
-        '<th class="text-left px-3 py-2">Client</th>' +
-        '<th class="text-left px-3 py-2">Type</th>' +
-        '<th class="text-left px-3 py-2">Property</th>' +
-        '<th class="text-right px-3 py-2">Price</th>' +
-        '<th class="text-right px-3 py-2">Fee%</th>' +
-        '<th class="text-right px-3 py-2">Fee Amount</th>' +
-        '<th class="text-left px-3 py-2">Agreement</th>' +
-        '<th class="text-left px-3 py-2">Payment</th>' +
-        '<th class="text-left px-3 py-2">Deal Status</th>' +
-        '<th class="text-left px-3 py-2">Actions</th>' +
-      '</tr></thead><tbody>';
-    };
-
-    // Totals row helper
-    var _refTotalsRow = function (rows) {
-      var totalFee = rows.reduce(function (s, r) { return s + (r.feeAmount || r.fee_amount || 0); }, 0);
-      return '<tr class="bg-gray-50 font-semibold border-t-2">' +
-        '<td colspan="8" class="px-3 py-2 text-sm text-right">Total (' + rows.length + ' referral' + (rows.length !== 1 ? 's' : '') + ')</td>' +
-        '<td class="px-3 py-2 text-sm text-right font-bold">' + $(totalFee) + '</td>' +
-        '<td colspan="4"></td></tr>';
-    };
-
-    // Incoming referrals table
-    html += '<div class="card"><div class="card-header"><h3><i class="fas fa-arrow-down text-green-500 mr-2"></i>Incoming Referrals (' + incoming.length + ')</h3></div>' +
-      '<div class="card-body">';
-    if (incoming.length === 0) {
-      html += '<p class="text-sm text-gray-400 text-center py-4">No incoming referrals for ' + year + '</p>';
-    } else {
-      html += _refTableHeaders('From (Brokerage/Agent)');
-      incoming.forEach(function (r) { html += _referralRow(r); });
-      html += _refTotalsRow(incoming);
-      html += '</tbody></table></div>';
-    }
-    html += '</div></div>';
-
-    // Outgoing referrals table
-    html += '<div class="card"><div class="card-header"><h3><i class="fas fa-arrow-up text-red-500 mr-2"></i>Outgoing Referrals (' + outgoing.length + ')</h3></div>' +
-      '<div class="card-body">';
-    if (outgoing.length === 0) {
-      html += '<p class="text-sm text-gray-400 text-center py-4">No outgoing referrals for ' + year + '</p>';
-    } else {
-      html += _refTableHeaders('To (Brokerage/Agent)');
-      outgoing.forEach(function (r) { html += _referralRow(r); });
-      html += _refTotalsRow(outgoing);
-      html += '</tbody></table></div>';
-    }
-    html += '</div></div>';
-
-    // Pending Actions section — expanded criteria
-    var now = Date.now();
-    var day30 = 30 * 24 * 3600000;
-    var pendingActions = [];
-
+  function _renderReferralPanel(c, referrals) {
+    var html = '<div class="space-y-4"><div class="flex flex-wrap items-center justify-between gap-2">' +
+      '<h3 class="text-lg font-semibold">Referral agreements</h3>' +
+      '<div class="flex gap-2"><button class="btn btn-outline" onclick="Router.navigate(\'/ops/deals\')">Deals &amp; Progress</button><button class="btn btn-gold" onclick="Panels._addReferral()">New referral agreement</button></div></div>';
+    if (!referrals.length) html += UI.emptyState('fa-exchange-alt', 'No referral agreements recorded.');
     referrals.forEach(function (r) {
-      var agreeStat = (r.agreementStatus || r.agreement_status || '').toLowerCase();
-      var payStat = _resolvePaymentStatus(r);
-      var dealStat = (r.deal_status || r.dealStatus || '').toLowerCase();
-
-      // Agreement awaiting signature
-      if (agreeStat === 'sent') {
-        pendingActions.push({ referral: r, reason: 'Agreement sent, awaiting signature', icon: 'fa-file-signature', color: '#2563EB', action: 'Follow up on agreement', actionFn: 'CRM.toast(\'Follow up sent\',\'info\')' });
-      }
-      // Payment overdue
-      if (payStat === 'overdue') {
-        pendingActions.push({ referral: r, reason: 'Referral fee overdue (30+ days since close)', icon: 'fa-exclamation-triangle', color: '#DC2626', action: 'Send payment reminder', actionFn: 'CRM.toast(\'Payment reminder sent\',\'info\')' });
-      }
-      // Deal closed but no agreement uploaded
-      if ((dealStat === 'closed' || dealStat === 'sold') && (!agreeStat || agreeStat === 'missing' || agreeStat === '')) {
-        pendingActions.push({ referral: r, reason: 'Deal closed but no referral agreement on file', icon: 'fa-folder-open', color: '#D97706', action: 'Upload agreement', actionFn: 'CRM.toast(\'Upload agreement\',\'info\')' });
-      }
-      // Draft agreement
-      if (agreeStat === 'draft' || agreeStat === 'pending') {
-        pendingActions.push({ referral: r, reason: 'Agreement in draft/pending status', icon: 'fa-clock', color: '#D97706', action: 'Finalize agreement', actionFn: 'CRM.toast(\'Open agreement editor\',\'info\')' });
-      }
+      var id = _numericDealId(r.id);
+      if (!id) return;
+      var direction = r.direction === 'incoming' ? 'Incoming' : r.direction === 'outgoing' ? 'Outgoing' : 'Direction not recorded';
+      html += '<article class="card p-4 space-y-2"><div class="flex flex-wrap items-start gap-2 justify-between">' +
+        '<div><p class="font-semibold">' + E(r.partner_brokerage || r.partner_name || 'Partner not recorded') + '</p>' +
+        '<p class="text-sm text-gray-600">' + E(direction) + ' · ' + E(r.client_name || 'Client not recorded') + '</p>' +
+        '<p class="text-sm">' + E(r.property_address || 'Property not recorded') + '</p></div>' +
+        '<button class="btn btn-sm btn-outline" onclick="Panels._openReferralRecord(\'' + id + '\')">Open agreement record</button></div>' +
+        '<p class="text-sm">Recorded fee terms: ' + E(r.fee_percent == null ? 'Not recorded' : String(r.fee_percent) + '%') +
+        ' · Amount: ' + E(_dealMoney(r.fee_amount)) + '</p>' +
+        '<p class="text-sm">Recorded agreement status: ' + E(r.agreement_status || 'Not recorded') + '</p>' +
+        '<p class="text-xs text-amber-700">Signature, payment and deal progress are not verified by this record.</p></article>';
     });
-
-    if (pendingActions.length > 0) {
-      html += '<div class="card border-yellow-200"><div class="card-header bg-yellow-50"><h3><i class="fas fa-exclamation-triangle text-yellow-500 mr-2"></i>Pending Actions (' + pendingActions.length + ')</h3></div>' +
-        '<div class="card-body"><div class="space-y-2">';
-      pendingActions.forEach(function (pa) {
-        var r = pa.referral;
-        var partner = r.referralPartner || r.partner || r.brokerage || 'Unknown';
-        var client = r.clientName || r.client_name || '';
-        var dir = r.direction === 'outgoing' ? 'Outgoing to' : 'Incoming from';
-        html += '<div class="flex items-center gap-3 p-3 rounded-lg bg-white border hover:bg-gray-50">' +
-          '<i class="fas ' + pa.icon + '" style="color:' + pa.color + '"></i>' +
-          '<div class="flex-1">' +
-            '<p class="text-sm font-medium">' + E(dir + ' ' + partner) + '</p>' +
-            '<p class="text-xs text-gray-500">' + E(client ? 'Client: ' + client + ' — ' : '') + E(pa.reason) + '</p>' +
-          '</div>' +
-          '<button class="btn btn-sm btn-outline" onclick="' + pa.actionFn + '"><i class="fas fa-arrow-right mr-1"></i>' + E(pa.action) + '</button>' +
-        '</div>';
-      });
-      html += '</div></div></div>';
-    }
-
-    html += '</div>';
-    c.innerHTML = html;
+    if (referrals.length === 500) html += '<p class="text-xs text-gray-500">Latest 500 agreement records shown; additional history may exist.</p>';
+    c.innerHTML = html + '</div>';
   }
 
-  // Resolve payment status from referral data
-  function _resolvePaymentStatus(r) {
-    // Explicit payment status field
-    var ps = (r.payment_status || r.paymentStatus || '').toLowerCase();
-    if (ps === 'paid' || ps === 'received') return 'paid';
-    if (ps === 'overdue') return 'overdue';
-    if (ps === 'due' || ps === 'fee_due') return 'due';
-
-    // Derive from deal status + age
-    var dealStat = (r.deal_status || r.dealStatus || '').toLowerCase();
-    if (dealStat === 'closed' || dealStat === 'sold') {
-      var closedDate = new Date(r.closed_at || r.closedAt || r.updated_at || r.updatedAt || r.created_at || r.createdAt || Date.now());
-      var daysSinceClose = (Date.now() - closedDate.getTime()) / (24 * 3600000);
-      if (daysSinceClose > 30) return 'overdue';
-      return 'due';
-    }
-    return 'pending';
-  }
-
-  // Agreement status badge
-  function _agreementBadge(status) {
-    var s = (status || '').toLowerCase();
-    var map = {
-      'signed': { bg: '#DCFCE7', color: '#166534', label: 'Signed' },
-      'sent': { bg: '#DBEAFE', color: '#1E40AF', label: 'Sent' },
-      'draft': { bg: '#F3F4F6', color: '#374151', label: 'Draft' },
-      'verbal': { bg: '#FEF3C7', color: '#92400E', label: 'Verbal' },
-      'pending': { bg: '#F3F4F6', color: '#374151', label: 'Pending' }
-    };
-    var cfg = map[s] || { bg: '#FEE2E2', color: '#991B1B', label: 'Missing' };
-    return '<span class="inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded" style="background:' + cfg.bg + ';color:' + cfg.color + '">' + cfg.label + '</span>';
-  }
-
-  // Payment status badge
-  function _paymentBadge(status) {
-    var map = {
-      'paid': { bg: '#DCFCE7', color: '#166534', label: 'Fee Paid', icon: 'fa-check-circle' },
-      'due': { bg: '#FEF3C7', color: '#92400E', label: 'Fee Due', icon: 'fa-clock' },
-      'overdue': { bg: '#FEE2E2', color: '#991B1B', label: 'Fee Overdue', icon: 'fa-exclamation-circle' },
-      'pending': { bg: '#F3F4F6', color: '#6B7280', label: 'Pending', icon: 'fa-hourglass-half' }
-    };
-    var cfg = map[status] || map.pending;
-    return '<span class="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold rounded" style="background:' + cfg.bg + ';color:' + cfg.color + '"><i class="fas ' + cfg.icon + '"></i> ' + cfg.label + '</span>';
-  }
-
-  // Deal status badge
-  function _dealStatusBadge(status) {
-    var s = (status || '').toLowerCase();
-    var map = {
-      'active': { bg: '#DBEAFE', color: '#1E40AF', label: 'Active' },
-      'in_contract': { bg: '#F3E8FF', color: '#6B21A8', label: 'In Contract' },
-      'in contract': { bg: '#F3E8FF', color: '#6B21A8', label: 'In Contract' },
-      'closed': { bg: '#DCFCE7', color: '#166534', label: 'Closed' },
-      'sold': { bg: '#DCFCE7', color: '#166534', label: 'Closed' },
-      'pending': { bg: '#FEF3C7', color: '#92400E', label: 'Pending' }
-    };
-    var cfg = map[s] || { bg: '#F3F4F6', color: '#6B7280', label: status || 'Unknown' };
-    return '<span class="inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded" style="background:' + cfg.bg + ';color:' + cfg.color + '">' + cfg.label + '</span>';
-  }
-
-  function _referralRow(r) {
-    var partner = r.referralPartner || r.partner || '-';
-    var brokerage = r.brokerage || r.partnerBrokerage || '';
-    var partnerDisplay = brokerage ? brokerage + ' / ' + partner : partner;
-    var agent = r.agentName || r.agent_name || r.ourAgent || '-';
-    var client = r.clientName || r.client_name || '-';
-    var type = r.referralType || r.type || r.dealType || '-';
-    var property = r.propertyAddress || r.property || r.address || '-';
-    var price = r.dealPrice || r.price || r.amount || 0;
-    var feePct = r.feePercent || r.fee_percent || 0;
-    var feeAmt = r.feeAmount || r.fee_amount || 0;
-    var agreementRaw = r.agreementStatus || r.agreement_status || r.status || '';
-    var dealStat = r.deal_status || r.dealStatus || '';
-    var payStatus = _resolvePaymentStatus(r);
-
-    // Document link
-    var docLink = '';
-    if (r.agreement_url || r.agreementUrl || r.document_id || r.documentId) {
-      var docHref = r.agreement_url || r.agreementUrl || '#';
-      docLink = ' <a href="' + E(docHref) + '" target="_blank" rel="noopener" class="text-blue-500 hover:text-blue-700" title="View agreement"><i class="fas fa-external-link-alt text-xs"></i></a>';
-    }
-
-    return '<tr class="border-b hover:bg-gray-50">' +
-      '<td class="px-3 py-2 text-xs">' + D(r.created_at || r.createdAt || r.date) + '</td>' +
-      '<td class="px-3 py-2 text-sm">' + E(partnerDisplay) + '</td>' +
-      '<td class="px-3 py-2 text-sm">' + E(agent) + '</td>' +
-      '<td class="px-3 py-2 text-sm">' + E(client) + '</td>' +
-      '<td class="px-3 py-2 text-xs">' + E(type) + '</td>' +
-      '<td class="px-3 py-2 text-sm">' + E(property) + '</td>' +
-      '<td class="px-3 py-2 text-sm text-right font-medium">' + $(price) + '</td>' +
-      '<td class="px-3 py-2 text-sm text-right">' + feePct + '%</td>' +
-      '<td class="px-3 py-2 text-sm text-right font-bold">' + $(feeAmt) + '</td>' +
-      '<td class="px-3 py-2">' + _agreementBadge(agreementRaw) + docLink + '</td>' +
-      '<td class="px-3 py-2">' + _paymentBadge(payStatus) + '</td>' +
-      '<td class="px-3 py-2">' + _dealStatusBadge(dealStat) + '</td>' +
-      '<td class="px-3 py-2"><div class="flex gap-1">' +
-        '<button class="btn btn-sm btn-outline" title="View" onclick="CRM.toast(\'Referral details\',\'info\')"><i class="fas fa-eye"></i></button>' +
-      '</div></td>' +
-    '</tr>';
-  }
-
-  function _filterReferralYear(yearStr) {
-    var year = parseInt(yearStr) || new Date().getFullYear();
-    window._refYear = year;
-    var c = _container();
-    _renderReferralPanel(c, window._refAll || [], year);
+  function _openReferralRecord(id) {
+    if (!_referralScope || _referralScope.path !== Router.currentPath() || _referralScope.scope !== _currentReferralScope()) return;
+    id = _numericDealId(id);
+    var r = _referralScope.records.find(function (item) { return String(item.id) === id; });
+    if (!r) return CRM.toast('Referral record not available. Reload the agreement list.', 'warning');
+    var rows = [
+      ['Direction', r.direction], ['Partner brokerage', r.partner_brokerage || r.partner_name],
+      ['Partner agent', r.partner_agent], ['Partner email', r.partner_email], ['Partner phone', r.partner_phone],
+      ['Recorded client', r.client_name], ['Property', r.property_address], ['Type', r.referral_type],
+      ['Fee percentage', r.fee_percent == null ? null : r.fee_percent + '%'], ['Recorded amount', _dealMoney(r.fee_amount)],
+      ['Recorded agreement status', r.agreement_status], ['Recorded on', _dealDate(r.created_at)], ['Notes', r.notes]
+    ];
+    var html = '<div class="space-y-2">' + rows.map(function (row) {
+      return '<p class="text-sm"><strong>' + row[0] + ':</strong> ' + E(row[1] == null || row[1] === '' ? 'Not recorded' : row[1]) + '</p>';
+    }).join('');
+    var clientId = _numericDealId(r.client_id);
+    if (clientId) html += '<button class="btn btn-outline" onclick="CRM.closeModal();Router.navigate(\'/workspace/client/' + clientId + '/overview\')">Open linked client</button>';
+    html += '<p class="text-xs text-amber-700">This is the stored referral agreement record. There is not yet a verified signature/payment update pathway; no reminder has been sent from this screen.</p></div>';
+    CRM.openModal('Referral agreement', html, { footer: '<button class="btn btn-outline" onclick="CRM.closeModal()">Close</button>' });
   }
 
   // ─── Referral Form Helpers ────────────────────────────────────────────
@@ -4021,22 +3610,8 @@ var Panels = (function () {
 
   function _calcRefFee() {
     var form = document.getElementById('addReferralForm');
-    if (!form) return;
-    var dealType = form.querySelector('[name="deal_type"]');
-    var priceEl = form.querySelector('[name="sale_price"]');
-    var rentEl = form.querySelector('[name="monthly_rent"]');
-    var feeEl = form.querySelector('[name="fee_percent"]');
-    var outEl = form.querySelector('[name="fee_amount"]');
-    if (!feeEl || !outEl) return;
-    var pct = parseFloat(feeEl.value) || 0;
-    var base = 0;
-    if (dealType && dealType.value === 'rental') {
-      base = parseFloat((rentEl && rentEl.value) || 0);
-    } else {
-      base = parseFloat((priceEl && priceEl.value) || 0);
-    }
-    var amt = (base * pct / 100);
-    outEl.value = amt ? '$' + amt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+    var amount = form && form.querySelector('[name="fee_amount"]');
+    if (amount) amount.value = '';
   }
 
   function _fillOurAgentDetails() {
@@ -4081,18 +3656,24 @@ var Panels = (function () {
   }
 
   function _addReferral() {
+    var scope = _currentReferralScope();
+    if (!scope) return;
+    var broker = Permissions.canSeeBrokerConsole();
+    var current = Store.session.currentUser || {};
+    var path = Router.currentPath();
     Promise.all([
-      MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
+      broker ? MallanAPI.agents.list().catch(function () { return { agents: [] }; }) : Promise.resolve({ agents: [Object.assign({}, current, { id: Store.getEffectiveAgentId() })] }),
       MallanAPI.clients.list({ limit: 200 }).catch(function () { return { clients: [] }; })
     ]).then(function (results) {
+      if (Router.currentPath() !== path || _currentReferralScope() !== scope) return;
       var agents = results[0].agents || [];
       _refAgentsCache = agents;
       var clients = _normalizeClients(results[1].clients || []);
       var user = Store.session.currentUser || {};
 
-      var agentOptions = '<option value="">— Select Agent —</option>' +
+      var agentOptions = (broker ? '<option value="">— Select Agent —</option>' : '') +
         agents.map(function (a) {
-          return '<option value="' + E(a.id) + '">' + E(a.full_name || a.name || a.email || 'Agent') + '</option>';
+          return '<option value="' + E(a.id) + '"' + (!broker ? ' selected' : '') + '>' + E(a.full_name || a.name || a.email || 'Agent') + '</option>';
         }).join('');
 
       var clientOptions = '<option value="">— Select Client (optional) —</option>' +
@@ -4133,17 +3714,17 @@ var Panels = (function () {
                 '<input class="form-input bg-gray-100" name="our_brokerage_license" value="#10991205323" readonly></div>' +
               '<div class="grid grid-cols-2 gap-3">' +
                 '<div class="form-group"><label class="form-label">Broker Name</label>' +
-                  '<input class="form-input bg-gray-100" name="our_broker_name" value="' + E(user.name || '') + '" readonly></div>' +
+                  '<input class="form-input bg-gray-100" name="our_broker_name" value="' + E(broker ? (user.name || '') : '') + '" readonly></div>' +
                 '<div class="form-group"><label class="form-label">Broker License #</label>' +
-                  '<input class="form-input bg-gray-100" name="our_broker_license" value="' + E(user.licenseNumber || user.license_number || '') + '" readonly></div>' +
+                  '<input class="form-input bg-gray-100" name="our_broker_license" value="' + E(broker ? (user.licenseNumber || user.license_number || '') : '') + '" readonly></div>' +
               '</div>' +
               '<div class="form-group"><label class="form-label">Address</label>' +
                 '<input class="form-input bg-gray-100" name="our_address" value="400 East 90th Street, Suite 17C, New York, NY 10128" readonly></div>' +
               '<div class="grid grid-cols-2 gap-3">' +
                 '<div class="form-group"><label class="form-label">Phone</label>' +
-                  '<input class="form-input bg-gray-100" name="our_phone" value="' + E(user.phone || '646-258-4460') + '" readonly></div>' +
+                  '<input class="form-input bg-gray-100" name="our_phone" value="' + E(broker ? (user.phone || '646-258-4460') : '646-258-4460') + '" readonly></div>' +
                 '<div class="form-group"><label class="form-label">Email</label>' +
-                  '<input class="form-input bg-gray-100" name="our_email" value="' + E(user.email || '') + '" readonly></div>' +
+                  '<input class="form-input bg-gray-100" name="our_email" value="' + E(broker ? (user.email || '') : '') + '" readonly></div>' +
               '</div>' +
               '<div class="form-group"><label class="form-label">Company TIN/EIN</label>' +
                 '<input class="form-input bg-gray-100" name="our_tin" placeholder="On file" readonly></div>' +
@@ -4196,10 +3777,10 @@ var Panels = (function () {
                 '<div class="form-group"><label class="form-label">Email</label>' +
                   '<input class="form-input" type="email" name="other_email" placeholder="Email address"></div>' +
               '</div>' +
-              '<div class="form-group"><label class="form-label">Company TIN/EIN *</label>' +
-                '<input class="form-input" name="other_tin" placeholder="TIN/EIN for 1099 reporting" required></div>' +
+              '<div class="form-group"><label class="form-label">Company TIN/EIN (secure record, not collected here)</label>' +
+                '<input class="form-input bg-gray-100" placeholder="Use the secure tax-document process" disabled></div>' +
               '<div class="form-group"><label class="form-label">Upload W-9</label>' +
-                '<input class="form-input" type="file" name="other_w9" accept=".pdf,.jpg,.jpeg,.png"></div>' +
+                '<input class="form-input" type="file" name="other_w9" accept=".pdf,.jpg,.jpeg,.png" disabled><p class="text-xs text-amber-700">Secure W-9 upload is not wired to this record.</p></div>' +
             '</div>' +
           '</div>' +
 
@@ -4268,8 +3849,8 @@ var Panels = (function () {
           '<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">' +
             '<div class="form-group"><label class="form-label">Fee % *</label>' +
               '<input class="form-input" type="number" name="fee_percent" min="0" max="100" step="0.5" placeholder="25" required oninput="Panels._calcRefFee()"></div>' +
-            '<div class="form-group"><label class="form-label">Calculated Fee Amount</label>' +
-              '<input class="form-input bg-gray-100 font-bold" name="fee_amount" readonly placeholder="Enter price & fee % above"></div>' +
+            '<div class="form-group"><label class="form-label">Fee amount (requires agreed compensation basis)</label>' +
+              '<input class="form-input bg-gray-100 font-bold" name="fee_amount" readonly placeholder="Not verified — not calculated from property price"></div>' +
             '<div class="form-group"><label class="form-label">Agreement Status</label>' +
               '<select class="form-input" name="agreement_status">' +
                 '<option value="draft">Draft — Not Sent</option>' +
@@ -4279,7 +3860,7 @@ var Panels = (function () {
               '</select></div>' +
           '</div>' +
           '<div class="form-group mt-3"><label class="form-label">Upload Referral Agreement</label>' +
-            '<input class="form-input" type="file" name="referral_agreement" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"></div>' +
+            '<input class="form-input" type="file" name="referral_agreement" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" disabled><p class="text-xs text-amber-700">Agreement file upload is not wired; record externally executed terms only.</p></div>' +
 
           // E-Signature sub-section
           '<div style="background:#FEFCE8;border:1px solid #FEF08A;border-radius:6px;padding:12px;margin-top:12px;">' +
@@ -4307,8 +3888,7 @@ var Panels = (function () {
               '<label class="flex items-center gap-1 text-xs"><input type="checkbox" name="signer_other_agent" value="1" checked> Other Co. Agent</label>' +
               '<label class="flex items-center gap-1 text-xs"><input type="checkbox" name="signer_other_broker" value="1"> Other Co. Broker <span class="text-gray-400">(opt.)</span></label>' +
             '</div>' +
-            '<button type="button" class="btn btn-sm mt-2" style="background:#D97706;color:#fff;" onclick="Panels._requestSignature()">' +
-              '<i class="fas fa-paper-plane mr-1"></i> Send for Signature</button>' +
+            '<p class="text-xs text-gray-600 mt-2">Record an existing signature envelope here. This form does not send signature requests.</p>' +
           '</div>' +
         '</div>' +
 
@@ -4323,7 +3903,7 @@ var Panels = (function () {
       CRM.openModal('New Referral', html, {
         size: 'xl',
         footer: '<button class="btn btn-outline" onclick="CRM.closeModal()">Cancel</button>' +
-          '<button class="btn btn-gold" onclick="Panels._submitReferral()"><i class="fas fa-save mr-1"></i> Submit Referral</button>',
+          '<button class="btn btn-gold" id="saveReferralAgreement" onclick="Panels._submitReferral()"><i class="fas fa-save mr-1"></i> Save Referral Record</button>',
       });
     }).catch(function (err) {
       CRM.toast('Failed to load referral form: ' + (err.message || 'Unknown error'), 'error');
@@ -4331,6 +3911,8 @@ var Panels = (function () {
   }
 
   function _submitReferral() {
+    var submit = document.getElementById('saveReferralAgreement');
+    if (!_currentReferralScope() || !submit || submit.disabled) return;
     var form = document.getElementById('addReferralForm');
     if (!form || !form.checkValidity()) { if (form) form.reportValidity(); return; }
 
@@ -4356,951 +3938,36 @@ var Panels = (function () {
     if (data.beds) data.beds = data.beds;
     if (data.baths) data.baths = data.baths;
 
-    // Clean computed display field
+    // The retained form and API use different names. Map the actual entered
+    // partner once; do not invent a deal identity, payment or fee basis.
+    data.partner_brokerage = data.other_company_name;
+    data.partner_name = data.other_agent_name || data.other_company_name;
+    data.partner_agent = data.other_agent_name;
+    data.partner_email = data.other_email;
+    data.partner_phone = data.other_phone;
+    data.referral_type = data.deal_type;
     delete data.fee_amount;
 
+    submit.disabled = true;
     MallanAPI._fetch('/api/crm/referrals', {
       method: 'POST',
       body: JSON.stringify(data),
-    }).then(function () {
+    }).then(function (result) {
+      if (!result || !_numericDealId(result.id)) throw new Error('Referral record id was not confirmed');
       CRM.closeModal();
-      CRM.toast('Referral submitted successfully', 'success');
-      Panels.referralTracking();
+      CRM.toast('Referral agreement record saved', 'success');
+      var route = Router.currentPath();
+      if (route === '/broker/leads/referrals' || route === '/ops/deals/referrals') Panels.referralTracking();
+      else Router.navigate('/ops/deals/referrals');
     }).catch(function (err) {
-      CRM.toast('Failed to submit referral: ' + (err.message || 'Unknown error'), 'error');
+      // For an uncertain write, do not offer another click creating a duplicate.
+      if (Number(err.status) >= 400 && Number(err.status) < 500) submit.disabled = false;
+      CRM.toast('Referral save was not confirmed. Check the agreement list before retrying: ' + (err.message || 'Unknown error'), 'error');
     });
   }
 
-  // ─── Finance Dashboard (combined: Payouts | Revenue | 1099) ──────────
-  function financeDashboard(tab) {
-    tab = tab || 'payouts';
-    window._financeTab = tab;
-
-    // Render the selected sub-panel first (it sets container content)
-    if (tab === 'payouts') commissionPayouts();
-    else if (tab === 'revenue') revenueOverview();
-    else if (tab === '1099') yearEnd1099();
-
-    CRM.setPanelTitle('Finance');
-
-    // Prepend tab bar to the container
-    setTimeout(function () {
-      var c = _container();
-      if (!c) return;
-      var tabs = [
-        { id: 'payouts', label: 'Payouts', icon: 'fa-dollar-sign' },
-        { id: 'revenue', label: 'Revenue', icon: 'fa-chart-bar' },
-        { id: '1099', label: '1099', icon: 'fa-file-invoice-dollar' },
-      ];
-      var tabHtml = '<div class="flex gap-1 bg-gray-100 p-1 rounded-lg mb-4" id="financeTabBar">';
-      tabs.forEach(function (t) {
-        var active = t.id === tab;
-        tabHtml += '<button class="px-4 py-2 text-sm font-semibold rounded-md transition-all ' +
-          (active ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700') + '" ' +
-          'onclick="Panels.financeDashboard(\'' + t.id + '\')"><i class="fas ' + t.icon + ' mr-1.5"></i>' + t.label + '</button>';
-      });
-      tabHtml += '</div>';
-      // Only prepend if not already there
-      if (!document.getElementById('financeTabBar')) {
-        c.insertAdjacentHTML('afterbegin', tabHtml);
-      }
-    }, 50);
-  }
-
-  // ─── Commission Payouts ──────────────────────────────────────────────
-  function commissionPayouts() {
-    CRM.setPanelTitle('Commission Payouts');
-    var c = _container(); c.innerHTML = UI.loading();
-
-    window._payoutFilter = window._payoutFilter || 'all';
-    window._payoutSort = window._payoutSort || { col: 'closeDate', dir: 'desc' };
-
-    MallanAPI.deals.list({ limit: 500 }).then(function (data) {
-      var deals = data.deals || [];
-      var now = Date.now();
-
-      // Normalize payout status
-      deals.forEach(function (d) {
-        d._status = d.payoutStatus || d.payout_status || 'submitted';
-        d._gross = d.grossCommission || d.commission || 0;
-        d._split = d.splitAmount || d.split_amount || 0;
-        d._brokerage = d._gross - d._split;
-        d._closeDate = d.closeDate || d.close_date || d.created_at || '';
-        d._agentName = d.agent_name || d.assignedAgentId || '-';
-        d._clientName = d.client_name || d.clientId || '-';
-        d._property = d.property_address || d.address || d.listingId || '-';
-        d._type = d.dealType || d.deal_type || '-';
-        d._createdAt = d.created_at || d._closeDate;
-        d._ageDays = d._createdAt ? Math.floor((now - new Date(d._createdAt).getTime()) / 86400000) : 0;
-      });
-
-      // Approval queue count
-      var awaitingApproval = deals.filter(function (d) { return d._status === 'submitted'; });
-
-      // Pending aging buckets (deals with pending-like status: submitted)
-      var pendingDeals = deals.filter(function (d) { return d._status === 'submitted' || d._status === 'pending'; });
-      var bucket0_7 = pendingDeals.filter(function (d) { return d._ageDays <= 7; });
-      var bucket8_14 = pendingDeals.filter(function (d) { return d._ageDays >= 8 && d._ageDays <= 14; });
-      var bucket15_30 = pendingDeals.filter(function (d) { return d._ageDays >= 15 && d._ageDays <= 30; });
-      var bucket30plus = pendingDeals.filter(function (d) { return d._ageDays > 30; });
-
-      function bucketTotal(arr) { return arr.reduce(function (s, d) { return s + d._gross; }, 0); }
-
-      // Filter deals
-      var activeFilter = window._payoutFilter;
-      var filtered = activeFilter === 'all' ? deals : deals.filter(function (d) { return d._status === activeFilter; });
-
-      // Sort deals
-      var sortCol = window._payoutSort.col;
-      var sortDir = window._payoutSort.dir === 'asc' ? 1 : -1;
-      filtered.sort(function (a, b) {
-        var va, vb;
-        if (sortCol === 'agent') { va = a._agentName; vb = b._agentName; }
-        else if (sortCol === 'client') { va = a._clientName; vb = b._clientName; }
-        else if (sortCol === 'property') { va = a._property; vb = b._property; }
-        else if (sortCol === 'type') { va = a._type; vb = b._type; }
-        else if (sortCol === 'closeDate') { va = a._closeDate; vb = b._closeDate; }
-        else if (sortCol === 'gross') { va = a._gross; vb = b._gross; }
-        else if (sortCol === 'split') { va = a._split; vb = b._split; }
-        else if (sortCol === 'brokerage') { va = a._brokerage; vb = b._brokerage; }
-        else if (sortCol === 'status') { va = a._status; vb = b._status; }
-        else { va = a._closeDate; vb = b._closeDate; }
-        if (va < vb) return -1 * sortDir;
-        if (va > vb) return 1 * sortDir;
-        return 0;
-      });
-
-      var html = '<div class="space-y-4">';
-
-      // Header row with title + export
-      html += '<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">' +
-        '<h3 class="text-lg font-bold text-gray-900">Commission Payouts & Approvals</h3>' +
-        '<button class="btn btn-sm btn-outline" onclick="Panels._exportPayoutsCSV()"><i class="fas fa-download mr-1"></i> Bulk Export CSV</button>' +
-      '</div>';
-
-      // Approval queue card
-      var aqBg = awaitingApproval.length > 0 ? 'background:#FFFBEB;border:1px solid #F59E0B' : 'background:#F9FAFB;border:1px solid #E5E7EB';
-      html += '<div style="' + aqBg + ';border-radius:8px;padding:16px;display:flex;align-items:center;justify-content:space-between">' +
-        '<div><span style="font-size:14px;font-weight:700;color:#92400E"><i class="fas fa-bell mr-2"></i>Approval Queue</span>' +
-        '<span style="margin-left:12px;font-size:24px;font-weight:800;color:#B45309">' + awaitingApproval.length + '</span>' +
-        '<span style="margin-left:8px;font-size:13px;color:#92400E">deal' + (awaitingApproval.length !== 1 ? 's' : '') + ' awaiting broker approval</span></div>' +
-        (awaitingApproval.length > 0 ? '<button class="btn btn-sm btn-gold" onclick="window._payoutFilter=\'submitted\';Panels.commissionPayouts()">Review All</button>' : '') +
-      '</div>';
-
-      // Pending aging buckets
-      html += '<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px">' +
-        '<div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:14px;text-align:center">' +
-          '<div style="font-size:11px;font-weight:600;color:#1E40AF;text-transform:uppercase;margin-bottom:4px">Submitted (0-7d)</div>' +
-          '<div style="font-size:22px;font-weight:800;color:#1D4ED8">' + bucket0_7.length + '</div>' +
-          '<div style="font-size:12px;color:#3B82F6">' + $(bucketTotal(bucket0_7)) + '</div>' +
-        '</div>' +
-        '<div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:14px;text-align:center">' +
-          '<div style="font-size:11px;font-weight:600;color:#92400E;text-transform:uppercase;margin-bottom:4px">Pending (8-14d)</div>' +
-          '<div style="font-size:22px;font-weight:800;color:#B45309">' + bucket8_14.length + '</div>' +
-          '<div style="font-size:12px;color:#D97706">' + $(bucketTotal(bucket8_14)) + '</div>' +
-        '</div>' +
-        '<div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:8px;padding:14px;text-align:center">' +
-          '<div style="font-size:11px;font-weight:600;color:#9A3412;text-transform:uppercase;margin-bottom:4px">Aging (15-30d)</div>' +
-          '<div style="font-size:22px;font-weight:800;color:#C2410C">' + bucket15_30.length + '</div>' +
-          '<div style="font-size:12px;color:#EA580C">' + $(bucketTotal(bucket15_30)) + '</div>' +
-        '</div>' +
-        '<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:14px;text-align:center">' +
-          '<div style="font-size:11px;font-weight:600;color:#991B1B;text-transform:uppercase;margin-bottom:4px">Overdue (30+d)</div>' +
-          '<div style="font-size:22px;font-weight:800;color:#DC2626">' + bucket30plus.length + '</div>' +
-          '<div style="font-size:12px;color:#EF4444">' + $(bucketTotal(bucket30plus)) + '</div>' +
-        '</div>' +
-      '</div>';
-
-      // Status filter tabs
-      var tabs = [
-        { key: 'all', label: 'All (' + deals.length + ')' },
-        { key: 'submitted', label: 'Submitted (' + deals.filter(function (d) { return d._status === 'submitted'; }).length + ')' },
-        { key: 'approved', label: 'Approved (' + deals.filter(function (d) { return d._status === 'approved'; }).length + ')' },
-        { key: 'paid', label: 'Paid (' + deals.filter(function (d) { return d._status === 'paid'; }).length + ')' },
-        { key: 'rejected', label: 'Rejected (' + deals.filter(function (d) { return d._status === 'rejected'; }).length + ')' },
-      ];
-      html += '<div style="display:flex;gap:4px;flex-wrap:wrap">';
-      tabs.forEach(function (t) {
-        var isActive = activeFilter === t.key;
-        html += '<button class="btn btn-sm ' + (isActive ? 'btn-gold' : 'btn-outline') + '" onclick="window._payoutFilter=\'' + t.key + '\';Panels.commissionPayouts()">' + t.label + '</button>';
-      });
-      html += '</div>';
-
-      // Deal table
-      function sortHeader(label, col) {
-        var arrow = sortCol === col ? (window._payoutSort.dir === 'asc' ? ' <i class="fas fa-sort-up"></i>' : ' <i class="fas fa-sort-down"></i>') : ' <i class="fas fa-sort" style="opacity:0.3"></i>';
-        return '<th class="text-left px-3 py-2 cursor-pointer select-none" onclick="Panels._sortPayouts(\'' + col + '\')">' + label + arrow + '</th>';
-      }
-      function sortHeaderRight(label, col) {
-        var arrow = sortCol === col ? (window._payoutSort.dir === 'asc' ? ' <i class="fas fa-sort-up"></i>' : ' <i class="fas fa-sort-down"></i>') : ' <i class="fas fa-sort" style="opacity:0.3"></i>';
-        return '<th class="text-right px-3 py-2 cursor-pointer select-none" onclick="Panels._sortPayouts(\'' + col + '\')">' + label + arrow + '</th>';
-      }
-
-      html += '<div class="card"><div class="card-header"><h3>Deal Commission Pipeline</h3></div>' +
-        '<div class="card-body"><div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        sortHeader('Agent', 'agent') +
-        sortHeader('Client', 'client') +
-        sortHeader('Property', 'property') +
-        sortHeader('Type', 'type') +
-        sortHeader('Close Date', 'closeDate') +
-        sortHeaderRight('Gross Commission', 'gross') +
-        '<th class="text-right px-3 py-2">Agent Split</th>' +
-        sortHeaderRight('Brokerage Share', 'brokerage') +
-        sortHeader('Status', 'status') +
-        '<th class="text-left px-3 py-2">Actions</th>' +
-      '</tr></thead><tbody>';
-
-      if (filtered.length === 0) {
-        html += '<tr><td colspan="10" class="text-center py-6 text-sm text-gray-400">No deals match this filter</td></tr>';
-      } else {
-        filtered.forEach(function (d) {
-          html += '<tr class="border-b hover:bg-gray-50">' +
-            '<td class="px-3 py-2 text-sm font-medium">' + E(d._agentName) + '</td>' +
-            '<td class="px-3 py-2 text-sm">' + E(d._clientName) + '</td>' +
-            '<td class="px-3 py-2 text-sm" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + E(d._property) + '">' + E(d._property) + '</td>' +
-            '<td class="px-3 py-2 text-xs">' + E(d._type) + '</td>' +
-            '<td class="px-3 py-2 text-sm">' + D(d._closeDate) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right font-bold">' + $(d._gross) + '</td>' +
-            '<td class="px-3 py-2 text-right">' +
-              '<div style="display:flex;align-items:center;justify-content:flex-end;gap:6px">' +
-                '<input type="number" class="form-input text-sm py-1 px-2" style="width:100px" value="' + d._split + '" min="0" step="0.01" id="splitInput_' + E(d.id) + '">' +
-                '<span class="text-xs text-gray-400">(' + (d._gross > 0 ? Math.round((d._split / d._gross) * 100) : 0) + '%)</span>' +
-                '<button class="btn btn-sm btn-outline text-xs px-2 py-0.5" onclick="Panels._saveSplit(\'' + E(d.id) + '\')" title="Save split"><i class="fas fa-save"></i></button>' +
-              '</div>' +
-            '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(d._brokerage) + '</td>' +
-            '<td class="px-3 py-2">' + _payoutStatusPipeline(d._status) + '</td>' +
-            '<td class="px-3 py-2"><div style="display:flex;gap:4px">' +
-              (d._status === 'submitted' ? '<button class="btn btn-sm btn-success" onclick="Panels._approvePayout(\'' + E(d.id) + '\')" title="Approve"><i class="fas fa-check"></i></button>' : '') +
-              (d._status === 'approved' ? '<button class="btn btn-sm btn-gold" onclick="Panels._markPaid(\'' + E(d.id) + '\')" title="Mark Paid"><i class="fas fa-dollar-sign"></i></button>' : '') +
-              (d._status === 'submitted' || d._status === 'approved' ? '<button class="btn btn-sm btn-outline" style="color:#DC2626;border-color:#DC2626" onclick="Panels._rejectPayout(\'' + E(d.id) + '\')" title="Reject"><i class="fas fa-times"></i></button>' : '') +
-            '</div></td>' +
-          '</tr>';
-        });
-      }
-
-      html += '</tbody></table></div></div></div>';
-      html += '</div>';
-
-      c.innerHTML = html;
-      // Store deals for CSV export
-      window._payoutDealsCache = filtered;
-    }).catch(function () {
-      c.innerHTML = UI.emptyState('fa-dollar-sign', 'Unable to load commission data');
-    });
-  }
-
-  function _payoutStatusPipeline(status) {
-    var steps = ['submitted', 'approved', 'paid'];
-    var idx = steps.indexOf(status);
-    if (status === 'rejected') {
-      return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#DC2626">' +
-        '<i class="fas fa-times-circle"></i> Rejected</span>';
-    }
-    var html = '<span style="display:inline-flex;align-items:center;gap:2px;font-size:11px">';
-    steps.forEach(function (step, i) {
-      var filled = i <= idx;
-      var color = filled ? (step === 'submitted' ? '#3B82F6' : step === 'approved' ? '#F59E0B' : '#059669') : '#D1D5DB';
-      html += '<span style="display:inline-flex;align-items:center;gap:1px">';
-      html += '<span style="width:10px;height:10px;border-radius:50%;background:' + color + ';display:inline-block"></span>';
-      html += '<span style="color:' + color + ';font-weight:' + (filled ? '700' : '400') + ';margin:0 2px">' + step.charAt(0).toUpperCase() + step.slice(1) + '</span>';
-      if (i < steps.length - 1) {
-        html += '<span style="width:16px;height:2px;background:' + (i < idx ? '#9CA3AF' : '#E5E7EB') + ';display:inline-block;vertical-align:middle"></span>';
-      }
-      html += '</span>';
-    });
-    html += '</span>';
-    return html;
-  }
-
-  function _filterPayouts(status) {
-    window._payoutFilter = status;
-    commissionPayouts();
-  }
-
-  function _sortPayouts(col) {
-    if (window._payoutSort.col === col) {
-      window._payoutSort.dir = window._payoutSort.dir === 'asc' ? 'desc' : 'asc';
-    } else {
-      window._payoutSort = { col: col, dir: 'asc' };
-    }
-    commissionPayouts();
-  }
-
-  function _exportPayoutsCSV() {
-    var deals = window._payoutDealsCache || [];
-    if (deals.length === 0) { CRM.toast('No deals to export', 'warning'); return; }
-    var rows = [['Agent', 'Client', 'Property', 'Type', 'Close Date', 'Gross Commission', 'Agent Split', 'Brokerage Share', 'Status'].join(',')];
-    deals.forEach(function (d) {
-      rows.push([
-        '"' + (d._agentName || '').replace(/"/g, '""') + '"',
-        '"' + (d._clientName || '').replace(/"/g, '""') + '"',
-        '"' + (d._property || '').replace(/"/g, '""') + '"',
-        '"' + (d._type || '').replace(/"/g, '""') + '"',
-        '"' + (d._closeDate || '') + '"',
-        d._gross || 0,
-        d._split || 0,
-        d._brokerage || 0,
-        '"' + (d._status || '') + '"',
-      ].join(','));
-    });
-    var blob = new Blob([rows.join('\n')], { type: 'text/csv' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url; a.download = 'commission-payouts-' + new Date().toISOString().slice(0, 10) + '.csv';
-    a.click(); URL.revokeObjectURL(url);
-    CRM.toast('CSV exported (' + deals.length + ' deals)', 'success');
-  }
-
-  function _markPaid(dealId) {
-    if (!confirm('Mark this deal as paid?')) return;
-    MallanAPI.deals.updateStatus(dealId, 'paid').then(function () {
-      Events.log('payout_paid', 'deal', dealId);
-      CRM.toast('Payout marked as paid', 'success');
-      commissionPayouts();
-    }).catch(function (err) { CRM.toast('Error: ' + (err.message || 'Could not mark paid'), 'error'); });
-  }
-
-  function _rejectPayout(dealId) {
-    if (!confirm('Reject this payout? This action can be undone later.')) return;
-    MallanAPI.deals.updateStatus(dealId, 'rejected').then(function () {
-      Events.log('payout_rejected', 'deal', dealId);
-      CRM.toast('Payout rejected', 'success');
-      commissionPayouts();
-    }).catch(function (err) { CRM.toast('Error: ' + (err.message || 'Could not reject'), 'error'); });
-  }
-
-  function _saveSplit(dealId) {
-    var input = document.getElementById('splitInput_' + dealId);
-    if (!input) return;
-    var newAmount = parseFloat(input.value);
-    if (isNaN(newAmount) || newAmount < 0) {
-      CRM.toast('Invalid split amount', 'warning');
-      return;
-    }
-    MallanAPI.deals.update(dealId, { split_percent: newAmount }).then(function () {
-      Events.log('split_updated', 'deal', dealId, { splitAmount: newAmount });
-      CRM.toast('Split updated', 'success');
-      commissionPayouts();
-    }).catch(function (err) {
-      CRM.toast('Error: ' + (err.message || 'Could not save split'), 'error');
-    });
-  }
-
-  function _saveAgentSplit(dealId) {
-    var input = document.getElementById('agentSplitInput_' + dealId);
-    if (!input) return;
-    var newAmount = parseFloat(input.value);
-    if (isNaN(newAmount) || newAmount < 0) {
-      CRM.toast('Invalid split amount', 'warning');
-      return;
-    }
-    MallanAPI.deals.update(dealId, { split_percent: newAmount }).then(function () {
-      Events.log('split_updated', 'deal', dealId, { splitAmount: newAmount });
-      CRM.toast('Split updated', 'success');
-    }).catch(function (err) {
-      CRM.toast('Error: ' + (err.message || 'Could not save split'), 'error');
-    });
-  }
-
-  function _approvePayout(dealId) {
-    MallanAPI.deals.updateStatus(dealId, 'approved').then(function () {
-      Events.log('payout_approved', 'deal', dealId);
-      CRM.toast('Payout approved', 'success');
-      commissionPayouts();
-    }).catch(function (err) { CRM.toast('Error: ' + err.message, 'error'); });
-  }
-
-  // ─── Revenue Overview ────────────────────────────────────────────────
-  function revenueOverview() {
-    CRM.setPanelTitle('Revenue Overview');
-    var c = _container(); c.innerHTML = UI.loading();
-
-    Promise.all([
-      MallanAPI.deals.list({ limit: 500 }).catch(function () { return { deals: [] }; }),
-      MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
-      MallanAPI._fetch('/api/crm/referrals?limit=200').catch(function () { return { referrals: [] }; }),
-    ]).then(function (r) {
-      var deals = r[0].deals || [];
-      var agents = r[1].agents || [];
-      var referrals = r[2].referrals || [];
-
-      var closed = deals.filter(function (d) { return d.stage === 'closed' || d.status === 'closed'; });
-      var totalGross = closed.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
-      var totalSplits = closed.reduce(function (s, d) { return s + (d.splitAmount || d.split_amount || 0); }, 0);
-      var brokerageNet = totalGross - totalSplits;
-      var avgDealSize = closed.length > 0 ? totalGross / closed.length : 0;
-      var totalSalePrice = closed.reduce(function (s, d) { return s + (d.salePrice || d.sale_price || d.price || 0); }, 0);
-      var avgCommRate = totalSalePrice > 0 ? ((totalGross / totalSalePrice) * 100).toFixed(2) : '0.00';
-
-      // Referral fees
-      var refReceived = referrals.reduce(function (s, r) { return s + (r.feeReceived || r.fee_received || 0); }, 0);
-      var refPaid = referrals.reduce(function (s, r) { return s + (r.feePaid || r.fee_paid || 0); }, 0);
-
-      // Revenue by type
-      var salesDeals = closed.filter(function (d) { return (d.dealType || d.deal_type || '').toLowerCase() === 'sale'; });
-      var rentalDeals = closed.filter(function (d) { return (d.dealType || d.deal_type || '').toLowerCase() !== 'sale'; });
-      var salesGross = salesDeals.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
-      var salesSplits = salesDeals.reduce(function (s, d) { return s + (d.splitAmount || d.split_amount || 0); }, 0);
-      var rentalGross = rentalDeals.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
-      var rentalSplits = rentalDeals.reduce(function (s, d) { return s + (d.splitAmount || d.split_amount || 0); }, 0);
-
-      // Per-agent breakdown
-      var agentMap = {};
-      agents.forEach(function (a) { agentMap[a.id] = { name: a.full_name || a.name || a.email, deals: 0, gross: 0, splits: 0 }; });
-      closed.forEach(function (d) {
-        var aid = d.assignedAgentId || d.assigned_agent_id;
-        if (aid && agentMap[aid]) {
-          agentMap[aid].deals++;
-          agentMap[aid].gross += (d.grossCommission || d.commission || 0);
-          agentMap[aid].splits += (d.splitAmount || d.split_amount || 0);
-        }
-      });
-      var agentRows = Object.keys(agentMap).map(function (id) { return agentMap[id]; }).filter(function (a) { return a.deals > 0; });
-      agentRows.sort(function (a, b) { return b.gross - a.gross; });
-
-      // Monthly breakdown
-      var monthMap = {};
-      closed.forEach(function (d) {
-        var dt = d.closeDate || d.close_date || d.created_at;
-        if (!dt) return;
-        var key = dt.slice(0, 7); // YYYY-MM
-        if (!monthMap[key]) monthMap[key] = { deals: 0, gross: 0, splits: 0 };
-        monthMap[key].deals++;
-        monthMap[key].gross += (d.grossCommission || d.commission || 0);
-        monthMap[key].splits += (d.splitAmount || d.split_amount || 0);
-      });
-      var months = Object.keys(monthMap).sort().reverse();
-
-      var html = '<div class="space-y-4">';
-
-      // Top row — 6 stat cards
-      html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px">' +
-        UI.statCard($(totalGross), 'Gross Commission', 'fa-dollar-sign', '#B8860B') +
-        UI.statCard($(totalSplits), 'Agent Payouts', 'fa-users', '#2563EB') +
-        UI.statCard($(brokerageNet), 'Brokerage Net', 'fa-chart-line', '#059669') +
-        UI.statCard(closed.length, 'Closed Deals', 'fa-handshake', '#374151') +
-        UI.statCard($(avgDealSize), 'Avg Deal Size', 'fa-calculator', '#7C3AED') +
-        UI.statCard(avgCommRate + '%', 'Avg Commission Rate', 'fa-percent', '#0891B2') +
-      '</div>';
-
-      // Revenue split visualization — 2 side-by-side cards
-      html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">';
-
-      // LEFT: Brokerage Revenue
-      html += '<div class="card"><div class="card-header"><h3><i class="fas fa-building mr-2"></i>Brokerage Revenue</h3></div><div class="card-body">' +
-        '<table class="w-full text-sm"><tbody>' +
-        '<tr class="border-b"><td class="py-2 text-gray-600">Sales brokerage share</td><td class="py-2 text-right font-medium">' + $(salesGross - salesSplits) + '</td></tr>' +
-        '<tr class="border-b"><td class="py-2 text-gray-600">Rentals brokerage share</td><td class="py-2 text-right font-medium">' + $(rentalGross - rentalSplits) + '</td></tr>' +
-        '<tr class="border-b"><td class="py-2 text-green-600">Referral fees received</td><td class="py-2 text-right font-medium text-green-600">+ ' + $(refReceived) + '</td></tr>' +
-        '<tr class="border-b"><td class="py-2 text-red-500">Referral fees paid</td><td class="py-2 text-right font-medium text-red-500">- ' + $(refPaid) + '</td></tr>' +
-        '<tr class="bg-gray-50"><td class="py-2 font-bold">Net Brokerage Revenue</td><td class="py-2 text-right font-bold text-lg">' + $(brokerageNet + refReceived - refPaid) + '</td></tr>' +
-        '</tbody></table></div></div>';
-
-      // RIGHT: Agent Revenue
-      html += '<div class="card"><div class="card-header"><h3><i class="fas fa-users mr-2"></i>Agent Revenue</h3></div><div class="card-body">' +
-        '<table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-2 py-1">Agent</th><th class="text-right px-2 py-1">Amount</th><th class="text-right px-2 py-1">Deals</th>' +
-        '</tr></thead><tbody>';
-      if (agentRows.length === 0) {
-        html += '<tr><td colspan="3" class="text-center py-4 text-gray-400 text-sm">No agent data</td></tr>';
-      } else {
-        agentRows.forEach(function (a) {
-          html += '<tr class="border-b"><td class="px-2 py-2 text-sm font-medium">' + E(a.name) + '</td>' +
-            '<td class="px-2 py-2 text-sm text-right">' + $(a.splits) + '</td>' +
-            '<td class="px-2 py-2 text-sm text-right">' + a.deals + '</td></tr>';
-        });
-        html += '<tr class="bg-gray-50 font-bold"><td class="px-2 py-2 text-sm">Total</td>' +
-          '<td class="px-2 py-2 text-sm text-right">' + $(totalSplits) + '</td>' +
-          '<td class="px-2 py-2 text-sm text-right">' + closed.length + '</td></tr>';
-      }
-      html += '</tbody></table></div></div>';
-      html += '</div>'; // end 2-col grid
-
-      // Monthly revenue table
-      html += '<div class="card"><div class="card-header"><h3>Monthly Revenue</h3></div>' +
-        '<div class="card-body"><div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Month</th>' +
-        '<th class="text-right px-3 py-2">Deals Closed</th>' +
-        '<th class="text-right px-3 py-2">Gross</th>' +
-        '<th class="text-right px-3 py-2">Agent Payouts</th>' +
-        '<th class="text-right px-3 py-2">Brokerage Net</th>' +
-        '</tr></thead><tbody>';
-      if (months.length === 0) {
-        html += '<tr><td colspan="5" class="text-center py-6 text-sm text-gray-400">No monthly data</td></tr>';
-      } else {
-        months.forEach(function (m) {
-          var md = monthMap[m];
-          html += '<tr class="border-b hover:bg-gray-50">' +
-            '<td class="px-3 py-2 text-sm font-medium">' + E(m) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + md.deals + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(md.gross) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(md.splits) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right font-medium">' + $(md.gross - md.splits) + '</td>' +
-          '</tr>';
-        });
-        // YTD footer
-        var ytdDeals = months.reduce(function (s, m) { return s + monthMap[m].deals; }, 0);
-        var ytdGross = months.reduce(function (s, m) { return s + monthMap[m].gross; }, 0);
-        var ytdSplits = months.reduce(function (s, m) { return s + monthMap[m].splits; }, 0);
-        html += '<tr class="bg-gray-100 font-bold">' +
-          '<td class="px-3 py-2 text-sm">YTD TOTALS</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + ytdDeals + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(ytdGross) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(ytdSplits) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(ytdGross - ytdSplits) + '</td>' +
-        '</tr>';
-      }
-      html += '</tbody></table></div></div></div>';
-
-      // Per-agent breakdown table
-      html += '<div class="card"><div class="card-header"><h3>Per-Agent Breakdown</h3></div>' +
-        '<div class="card-body"><div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Agent</th>' +
-        '<th class="text-right px-3 py-2">Deals</th>' +
-        '<th class="text-right px-3 py-2">Gross Commission</th>' +
-        '<th class="text-right px-3 py-2">Split %</th>' +
-        '<th class="text-right px-3 py-2">Agent Share</th>' +
-        '<th class="text-right px-3 py-2">Brokerage Share</th>' +
-        '</tr></thead><tbody>';
-      if (agentRows.length === 0) {
-        html += '<tr><td colspan="6" class="text-center py-6 text-sm text-gray-400">No agent data</td></tr>';
-      } else {
-        agentRows.forEach(function (a) {
-          var splitPct = a.gross > 0 ? ((a.splits / a.gross) * 100).toFixed(1) : '0.0';
-          html += '<tr class="border-b hover:bg-gray-50">' +
-            '<td class="px-3 py-2 text-sm font-medium">' + E(a.name) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + a.deals + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(a.gross) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + splitPct + '%</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(a.splits) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(a.gross - a.splits) + '</td>' +
-          '</tr>';
-        });
-        // Totals footer
-        var tGross = agentRows.reduce(function (s, a) { return s + a.gross; }, 0);
-        var tSplits = agentRows.reduce(function (s, a) { return s + a.splits; }, 0);
-        var tDeals = agentRows.reduce(function (s, a) { return s + a.deals; }, 0);
-        html += '<tr class="bg-gray-100 font-bold">' +
-          '<td class="px-3 py-2 text-sm">TOTALS</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + tDeals + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(tGross) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + (tGross > 0 ? ((tSplits / tGross) * 100).toFixed(1) : '0.0') + '%</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(tSplits) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(tGross - tSplits) + '</td>' +
-        '</tr>';
-      }
-      html += '</tbody></table></div></div></div>';
-
-      html += '</div>';
-      c.innerHTML = html;
-    }).catch(function () {
-      c.innerHTML = UI.emptyState('fa-chart-bar', 'Unable to load revenue data');
-    });
-  }
-
-  // ─── 1099 Year-End ───────────────────────────────────────────────────
-  function yearEnd1099() {
-    CRM.setPanelTitle('1099 Year-End');
-    var c = _container(); c.innerHTML = UI.loading();
-
-    var taxYear = window._1099TaxYear || new Date().getFullYear();
-    window._1099Filter = window._1099Filter || 'all';
-
-    Promise.all([
-      MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
-      MallanAPI.deals.list({ limit: 500 }).catch(function () { return { deals: [] }; }),
-      MallanAPI._fetch('/api/crm/referrals?limit=500').catch(function () { return { referrals: [] }; }),
-    ]).then(function (r) {
-      var agents = r[0].agents || [];
-      var allDeals = r[1].deals || [];
-      var referrals = r[2].referrals || [];
-
-      // Filter deals by tax year
-      var deals = allDeals.filter(function (d) {
-        var closeDate = d.closeDate || d.close_date || d.created_at;
-        return closeDate && new Date(closeDate).getFullYear() === taxYear;
-      });
-
-      // Year options
-      var years = {};
-      allDeals.forEach(function (d) {
-        var y = new Date(d.closeDate || d.close_date || d.created_at).getFullYear();
-        if (y) years[y] = true;
-      });
-      years[new Date().getFullYear()] = true;
-      var yearOpts = Object.keys(years).sort().reverse().map(function (y) {
-        return '<option value="' + y + '"' + (parseInt(y) === taxYear ? ' selected' : '') + '>' + y + '</option>';
-      }).join('');
-
-      // Build per-agent 1099 data
-      var agentRows = [];
-      var grandTotalDeals = 0, grandTotal1099 = 0;
-
-      agents.forEach(function (a) {
-        var aid = a.id;
-        var myDeals = deals.filter(function (d) {
-          return (d.assignedAgentId === aid || d.assigned_agent_id === aid) &&
-            (d.stage === 'closed' || d.status === 'closed');
-        });
-        var grossComm = myDeals.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
-        var agentShare = myDeals.reduce(function (s, d) { return s + (d.splitAmount || d.split_amount || 0); }, 0);
-
-        // Referral fees for this agent
-        var agentRefPaid = referrals.filter(function (ref) {
-          return (ref.agentId === aid || ref.agent_id === aid) && (ref.type === 'paid' || ref.direction === 'outbound');
-        }).reduce(function (s, ref) { return s + (ref.amount || ref.feePaid || ref.fee_paid || 0); }, 0);
-        var agentRefReceived = referrals.filter(function (ref) {
-          return (ref.agentId === aid || ref.agent_id === aid) && (ref.type === 'received' || ref.direction === 'inbound');
-        }).reduce(function (s, ref) { return s + (ref.amount || ref.feeReceived || ref.fee_received || 0); }, 0);
-
-        // Also check deal-level referral data
-        var dealRefPaid = myDeals.reduce(function (s, d) { return s + (d.referralPaid || d.referral_paid || 0); }, 0);
-        var dealRefReceived = myDeals.reduce(function (s, d) { return s + (d.referralReceived || d.referral_received || 0); }, 0);
-        var refPaid = agentRefPaid || dealRefPaid;
-        var refReceived = agentRefReceived || dealRefReceived;
-
-        var amount1099 = agentShare + refReceived - refPaid;
-        var tinRaw = a.taxId || a.tax_id || a.ssn_last4 || a.tin || a.tinLast4 || a.tin_last4 || '';
-        var tinLast4 = tinRaw.length > 4 ? tinRaw.slice(-4) : tinRaw;
-        var hasTin = !!tinLast4;
-        var genStatus = a._1099Status || a.filing_status_1099 || 'pending';
-
-        grandTotalDeals += myDeals.length;
-        grandTotal1099 += amount1099;
-
-        agentRows.push({
-          agent: a,
-          agentId: aid,
-          name: a.full_name || a.name || a.email,
-          tinLast4: tinLast4,
-          hasTin: hasTin,
-          dealCount: myDeals.length,
-          grossComm: grossComm,
-          agentShare: agentShare,
-          refPaid: refPaid,
-          refReceived: refReceived,
-          amount1099: amount1099,
-          status: genStatus,
-        });
-      });
-
-      // Store for export
-      window._1099AgentRows = agentRows;
-      window._1099TaxYearCurrent = taxYear;
-
-      // Apply filter
-      var activeFilter = window._1099Filter;
-      var filteredRows = agentRows;
-      if (activeFilter === 'missing_tin') {
-        filteredRows = agentRows.filter(function (r) { return !r.hasTin; });
-      } else if (activeFilter === 'ready') {
-        filteredRows = agentRows.filter(function (r) { return r.hasTin && r.dealCount > 0; });
-      }
-
-      var missingTinCount = agentRows.filter(function (r) { return !r.hasTin; }).length;
-      var readyCount = agentRows.filter(function (r) { return r.hasTin && r.dealCount > 0; }).length;
-
-      var html = '<div class="space-y-4">';
-
-      // Header row: year selector + action buttons
-      html += '<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">' +
-        '<div class="flex items-center gap-3">' +
-          '<h3 class="text-lg font-bold text-gray-900">1099-NEC Year-End</h3>' +
-          '<select class="form-input form-select text-sm" style="width:auto" onchange="window._1099TaxYear=parseInt(this.value);Panels.yearEnd1099()">' + yearOpts + '</select>' +
-        '</div>' +
-        '<div class="flex gap-2">' +
-          '<button class="btn btn-sm btn-gold" onclick="Panels._generateAll1099s(' + taxYear + ')"><i class="fas fa-file-invoice-dollar mr-1"></i> Generate All 1099s</button>' +
-          '<button class="btn btn-sm btn-outline" onclick="Panels._export1099AuditReport()"><i class="fas fa-clipboard-check mr-1"></i> Export Audit Report</button>' +
-        '</div>' +
-      '</div>';
-
-      // Readiness filter chips
-      html += '<div class="flex flex-wrap gap-1">';
-      var chips = [
-        { key: 'all', label: 'All Agents (' + agentRows.length + ')' },
-        { key: 'missing_tin', label: 'Missing TIN (' + missingTinCount + ')' },
-        { key: 'ready', label: 'Ready (' + readyCount + ')' },
-      ];
-      chips.forEach(function (ch) {
-        var isActive = activeFilter === ch.key;
-        html += '<button class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap border transition-all ' +
-          (isActive ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-600 border-gray-200 hover:border-gold') + '" ' +
-          'onclick="Panels._filter1099(\'' + ch.key + '\')">' + ch.label + '</button>';
-      });
-      html += '</div>';
-
-      // Filing status — compact, no background colors
-      var generated = agentRows.filter(function (r) { return r.status === 'generated'; }).length;
-      var pendingReview = agentRows.filter(function (r) { return r.status === 'review'; }).length;
-      var sent = agentRows.filter(function (r) { return r.status === 'sent' || r.status === 'filed'; }).length;
-
-      html += '<div class="flex flex-wrap gap-4">' +
-        '<div class="card p-4 text-center" style="min-width:120px">' +
-          '<p class="text-xs font-bold text-gray-500">Generated</p>' +
-          '<p class="text-xl font-bold text-gray-900">' + generated + '</p>' +
-        '</div>' +
-        '<div class="card p-4 text-center" style="min-width:120px">' +
-          '<p class="text-xs font-bold text-gray-500">Pending Review</p>' +
-          '<p class="text-xl font-bold text-gray-900">' + pendingReview + '</p>' +
-        '</div>' +
-        '<div class="card p-4 text-center" style="min-width:120px">' +
-          '<p class="text-xs font-bold text-gray-500">Sent to IRS</p>' +
-          '<p class="text-xl font-bold text-gray-900">' + sent + '</p>' +
-        '</div>' +
-        '<div class="card p-4 text-center" style="min-width:120px">' +
-          '<p class="text-xs font-bold text-gray-500">Filing Deadline</p>' +
-          '<p class="text-sm font-bold text-gray-900">April 1, ' + (taxYear + 1) + '</p>' +
-        '</div>' +
-      '</div>';
-
-      // 1099 Summary table
-      html += '<div class="card"><div class="card-header"><h3>1099-NEC Summary — Tax Year ' + taxYear + '</h3></div>' +
-        '<div class="card-body"><div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Agent</th>' +
-        '<th class="text-left px-3 py-2">Tax ID (Last 4)</th>' +
-        '<th class="text-right px-3 py-2">Total Deals</th>' +
-        '<th class="text-right px-3 py-2">Gross Commissions</th>' +
-        '<th class="text-right px-3 py-2">Less Referral Fees Paid</th>' +
-        '<th class="text-right px-3 py-2">Plus Referral Fees Received</th>' +
-        '<th class="text-right px-3 py-2">Net 1099 Amount</th>' +
-        '<th class="text-left px-3 py-2">Status</th>' +
-        '<th class="text-left px-3 py-2">Actions</th>' +
-      '</tr></thead><tbody>';
-
-      if (filteredRows.length === 0) {
-        html += '<tr><td colspan="9" class="text-center py-6 text-sm text-gray-400">No agents match this filter for ' + taxYear + '</td></tr>';
-      } else {
-        filteredRows.forEach(function (row) {
-          var statusBadge = row.status === 'generated' ? '<span class="badge badge-active">Generated</span>' :
-            row.status === 'review' ? '<span class="badge badge-pending">Reviewed</span>' :
-            row.status === 'sent' || row.status === 'filed' ? '<span class="badge badge-active">Filed</span>' :
-            '<span class="badge badge-inactive">Not Generated</span>';
-          html += '<tr class="border-b hover:bg-gray-50">' +
-            '<td class="px-3 py-2 text-sm font-medium">' + E(row.name) + '</td>' +
-            '<td class="px-3 py-2 text-xs font-mono">' + (row.tinLast4 ? '***-**-' + E(row.tinLast4) : '<span class="text-gray-400 font-semibold">Missing</span>') + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + row.dealCount + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(row.grossComm) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(row.refPaid) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right">' + $(row.refReceived) + '</td>' +
-            '<td class="px-3 py-2 text-sm text-right font-bold">' + $(row.amount1099) + '</td>' +
-            '<td class="px-3 py-2">' + statusBadge + '</td>' +
-            '<td class="px-3 py-2"><div class="flex gap-1">' +
-              '<button class="btn btn-sm btn-outline" title="Preview" onclick="Panels._open1099Preview(\'' + E(row.agentId) + '\',' + taxYear + ')"><i class="fas fa-eye"></i></button>' +
-              '<button class="btn btn-sm btn-gold" title="Generate" onclick="Panels._generate1099(\'' + E(row.agentId) + '\',' + taxYear + ')"><i class="fas fa-file-invoice"></i></button>' +
-            '</div></td>' +
-          '</tr>';
-        });
-        // Footer totals
-        var fTotalDeals = filteredRows.reduce(function (s, r) { return s + r.dealCount; }, 0);
-        var fTotalGross = filteredRows.reduce(function (s, r) { return s + r.grossComm; }, 0);
-        var fTotalRefPaid = filteredRows.reduce(function (s, r) { return s + r.refPaid; }, 0);
-        var fTotalRefRcv = filteredRows.reduce(function (s, r) { return s + r.refReceived; }, 0);
-        var fTotal1099 = filteredRows.reduce(function (s, r) { return s + r.amount1099; }, 0);
-        html += '<tr class="bg-gray-100 font-bold"><td class="px-3 py-2 text-sm">TOTALS</td><td></td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + fTotalDeals + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(fTotalGross) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(fTotalRefPaid) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(fTotalRefRcv) + '</td>' +
-          '<td class="px-3 py-2 text-sm text-right">' + $(fTotal1099) + '</td>' +
-          '<td colspan="2"></td></tr>';
-      }
-      html += '</tbody></table></div></div></div>';
-
-      html += '</div>';
-      c.innerHTML = html;
-    }).catch(function () {
-      c.innerHTML = UI.emptyState('fa-file-invoice-dollar', 'Unable to load 1099 data');
-    });
-  }
-
-  function _filter1099(filter) {
-    window._1099Filter = filter;
-    yearEnd1099();
-  }
-
-  function _open1099Preview(agentId, taxYear) {
-    Promise.all([
-      MallanAPI._fetch('/api/crm/agents/' + encodeURIComponent(agentId)).catch(function () { return {}; }),
-      MallanAPI.deals.list({ limit: 500 }).catch(function () { return { deals: [] }; }),
-      MallanAPI._fetch('/api/crm/referrals?limit=500').catch(function () { return { referrals: [] }; }),
-    ]).then(function (r) {
-      var agent = r[0].agent || r[0] || {};
-      var allDeals = r[1].deals || [];
-      var referrals = r[2].referrals || [];
-
-      var deals = allDeals.filter(function (d) {
-        var aid = d.assignedAgentId || d.assigned_agent_id;
-        var closeDate = d.closeDate || d.close_date || d.created_at;
-        return aid === agentId && closeDate && new Date(closeDate).getFullYear() === taxYear &&
-          (d.stage === 'closed' || d.status === 'closed');
-      });
-
-      var grossComm = deals.reduce(function (s, d) { return s + (d.grossCommission || d.commission || 0); }, 0);
-      var agentShare = deals.reduce(function (s, d) { return s + (d.splitAmount || d.split_amount || 0); }, 0);
-
-      var agentRefPaid = referrals.filter(function (ref) {
-        return (ref.agentId === agentId || ref.agent_id === agentId) && (ref.type === 'paid' || ref.direction === 'outbound');
-      }).reduce(function (s, ref) { return s + (ref.amount || ref.feePaid || ref.fee_paid || 0); }, 0);
-      var agentRefReceived = referrals.filter(function (ref) {
-        return (ref.agentId === agentId || ref.agent_id === agentId) && (ref.type === 'received' || ref.direction === 'inbound');
-      }).reduce(function (s, ref) { return s + (ref.amount || ref.feeReceived || ref.fee_received || 0); }, 0);
-
-      var dealRefPaid = deals.reduce(function (s, d) { return s + (d.referralPaid || d.referral_paid || 0); }, 0);
-      var dealRefReceived = deals.reduce(function (s, d) { return s + (d.referralReceived || d.referral_received || 0); }, 0);
-      var refPaid = agentRefPaid || dealRefPaid;
-      var refReceived = agentRefReceived || dealRefReceived;
-      var net1099 = agentShare + refReceived - refPaid;
-
-      var taxId = agent.taxId || agent.tax_id || agent.tin || agent.tinLast4 || agent.tin_last4 || agent.ssn_last4 || '';
-      var last4 = taxId.length > 4 ? taxId.slice(-4) : taxId;
-
-      CRM.openModal('1099-NEC Preview — ' + (agent.name || agent.email || 'Agent'),
-        '<div class="space-y-4">' +
-          '<div style="border:2px solid #D1D5DB;border-radius:8px;padding:24px;background:#fff">' +
-            '<div style="text-align:center;margin-bottom:16px"><p style="font-size:18px;font-weight:700">1099-NEC</p><p style="font-size:11px;color:#6B7280">Nonemployee Compensation — Tax Year ' + taxYear + '</p></div>' +
-            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">' +
-              '<div style="border:1px solid #E5E7EB;padding:12px;border-radius:6px"><p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">Payer</p>' +
-                '<p style="font-size:13px;font-weight:700">Mallan Real Estate Inc.</p>' +
-                '<p style="font-size:11px;color:#4B5563">400 East 90th Street, Suite 17C</p>' +
-                '<p style="font-size:11px;color:#4B5563">New York, NY 10128</p>' +
-                '<p style="font-size:11px;color:#4B5563">TIN: [On file]</p>' +
-                '<p style="font-size:11px;color:#4B5563">Account: #10991205323</p></div>' +
-              '<div style="border:1px solid #E5E7EB;padding:12px;border-radius:6px"><p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">Recipient</p>' +
-                '<p style="font-size:13px;font-weight:700">' + E(agent.name || agent.full_name || agent.email || 'Agent') + '</p>' +
-                '<p style="font-size:11px;color:#4B5563">' + E(agent.address || '') + '</p>' +
-                '<p style="font-size:11px;color:#4B5563">TIN (Last 4): ' + (last4 ? '***-**-' + E(last4) : '<span style="color:#DC2626">Missing</span>') + '</p></div>' +
-            '</div>' +
-            '<div style="border:1px solid #E5E7EB;padding:16px;border-radius:6px;background:#F9FAFB;margin-bottom:16px">' +
-              '<p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">Box 1. Nonemployee Compensation</p>' +
-              '<p style="font-size:28px;font-weight:800;color:#111827">' + $(net1099) + '</p>' +
-            '</div>' +
-            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">' +
-              '<div style="border:1px solid #E5E7EB;padding:12px;border-radius:6px"><p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">Box 4. Federal Tax Withheld</p>' +
-                '<p style="font-size:14px;font-weight:600">$0.00</p></div>' +
-              '<div style="border:1px solid #E5E7EB;padding:12px;border-radius:6px"><p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">Box 5. State Tax Withheld</p>' +
-                '<p style="font-size:14px;font-weight:600">$0.00</p></div>' +
-            '</div>' +
-            '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">' +
-              '<div style="border:1px solid #E5E7EB;padding:12px;border-radius:6px"><p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">State</p>' +
-                '<p style="font-size:13px">New York</p></div>' +
-              '<div style="border:1px solid #E5E7EB;padding:12px;border-radius:6px"><p style="font-size:10px;font-weight:700;color:#6B7280;text-transform:uppercase;margin-bottom:4px">Account Number</p>' +
-                '<p style="font-size:13px">#10991205323</p></div>' +
-            '</div>' +
-            '<div style="border:1px solid #E5E7EB;padding:16px;border-radius:6px;background:#F9FAFB">' +
-              '<p style="font-size:11px;font-weight:700;color:#374151;margin-bottom:8px">Compensation Breakdown</p>' +
-              '<table style="width:100%;font-size:12px"><tbody>' +
-                '<tr><td style="padding:4px 0;color:#4B5563">Gross Commissions</td><td style="padding:4px 0;text-align:right;font-weight:600">' + $(grossComm) + '</td></tr>' +
-                '<tr><td style="padding:4px 0;color:#EF4444">Less Referral Fees Paid</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#EF4444">- ' + $(refPaid) + '</td></tr>' +
-                '<tr><td style="padding:4px 0;color:#059669">Plus Referral Fees Received</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#059669">+ ' + $(refReceived) + '</td></tr>' +
-                '<tr style="border-top:2px solid #D1D5DB"><td style="padding:8px 0 4px;font-weight:700">Net 1099 Compensation</td><td style="padding:8px 0 4px;text-align:right;font-weight:800;font-size:14px">' + $(net1099) + '</td></tr>' +
-              '</tbody></table>' +
-            '</div>' +
-          '</div>' +
-          '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">' +
-            '<button class="btn btn-sm btn-gold" onclick="Panels._generate1099(\'' + E(agentId) + '\',' + taxYear + ')"><i class="fas fa-file-invoice mr-1"></i> Generate</button>' +
-            '<button class="btn btn-sm btn-outline" onclick="window.print()"><i class="fas fa-print mr-1"></i> Print</button>' +
-            '<button class="btn btn-sm btn-outline" onclick="Panels._open1099Preview(\'' + E(agentId) + '\',' + taxYear + ');setTimeout(function(){window.print();},300)" title="Print / Save as PDF"><i class="fas fa-download mr-1"></i> Download</button>' +
-            '<button class="btn btn-sm btn-outline" onclick="CRM.closeModal()">Close</button>' +
-          '</div>' +
-          '<p style="font-size:11px;color:#9CA3AF;text-align:center;margin-top:8px">This is a preview. Official 1099-NEC forms are generated via IRS e-filing.</p>' +
-        '</div>',
-        { size: 'lg' }
-      );
-    }).catch(function () {
-      CRM.toast('Unable to load 1099 preview', 'error');
-    });
-  }
-
-  function _generate1099(agentId, taxYear) {
-    CRM.toast('1099 generation not yet implemented', 'warning');
-  }
-
-  function _generateAll1099s(taxYear) {
-    CRM.toast('1099 batch generation not yet implemented', 'warning');
-  }
-
-  function _export1099AuditReport() {
-    var rows = window._1099AgentRows || [];
-    var taxYear = window._1099TaxYearCurrent || new Date().getFullYear();
-    if (rows.length === 0) { CRM.toast('No 1099 data to export', 'warning'); return; }
-
-    var missingTin = rows.filter(function (r) { return !r.hasTin; });
-    var completeData = rows.filter(function (r) { return r.hasTin; });
-    var total1099 = rows.reduce(function (s, r) { return s + r.amount1099; }, 0);
-    var allVerified = missingTin.length === 0;
-
-    var modalHtml = '<div class="space-y-4">';
-    modalHtml += '<div style="padding:12px;border-radius:8px;background:' + (allVerified ? '#F0FDF4' : '#FEF2F2') + ';border:1px solid ' + (allVerified ? '#BBF7D0' : '#FECACA') + '">' +
-      '<p style="font-size:14px;font-weight:700;color:' + (allVerified ? '#166534' : '#991B1B') + '">' +
-      '<i class="fas fa-' + (allVerified ? 'check-circle' : 'exclamation-triangle') + ' mr-2"></i>' +
-      (allVerified ? 'All data verified' : missingTin.length + ' agent' + (missingTin.length !== 1 ? 's' : '') + ' need attention') +
-      '</p></div>';
-
-    modalHtml += '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">' +
-      '<div style="text-align:center;padding:12px;background:#F9FAFB;border-radius:6px"><div style="font-size:11px;color:#6B7280;text-transform:uppercase">Total Agents</div><div style="font-size:20px;font-weight:800">' + rows.length + '</div></div>' +
-      '<div style="text-align:center;padding:12px;background:#F0FDF4;border-radius:6px"><div style="font-size:11px;color:#166534;text-transform:uppercase">Complete Data</div><div style="font-size:20px;font-weight:800;color:#059669">' + completeData.length + '</div></div>' +
-      '<div style="text-align:center;padding:12px;background:' + (missingTin.length > 0 ? '#FEF2F2' : '#F9FAFB') + ';border-radius:6px"><div style="font-size:11px;color:' + (missingTin.length > 0 ? '#991B1B' : '#6B7280') + ';text-transform:uppercase">Missing TIN</div><div style="font-size:20px;font-weight:800;color:' + (missingTin.length > 0 ? '#DC2626' : '#374151') + '">' + missingTin.length + '</div></div>' +
-    '</div>';
-
-    modalHtml += '<div style="padding:12px;background:#F9FAFB;border-radius:6px;text-align:center">' +
-      '<div style="font-size:11px;color:#6B7280;text-transform:uppercase">Total 1099 Amount (' + taxYear + ')</div>' +
-      '<div style="font-size:24px;font-weight:800;color:#111827">' + $(total1099) + '</div></div>';
-
-    modalHtml += '<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr style="background:#F3F4F6">' +
-      '<th style="text-align:left;padding:6px 8px">Agent</th>' +
-      '<th style="text-align:left;padding:6px 8px">TIN</th>' +
-      '<th style="text-align:right;padding:6px 8px">1099 Amount</th>' +
-      '<th style="text-align:left;padding:6px 8px">Status</th>' +
-    '</tr></thead><tbody>';
-    rows.forEach(function (r) {
-      var tinDisplay = r.hasTin ? '***-**-' + E(r.tinLast4) : '<span style="color:#DC2626">Missing</span>';
-      modalHtml += '<tr style="border-bottom:1px solid #E5E7EB;' + (!r.hasTin ? 'background:#FFFBEB' : '') + '">' +
-        '<td style="padding:6px 8px;font-weight:500">' + E(r.name) + '</td>' +
-        '<td style="padding:6px 8px;font-family:monospace;font-size:11px">' + tinDisplay + '</td>' +
-        '<td style="padding:6px 8px;text-align:right;font-weight:600">' + $(r.amount1099) + '</td>' +
-        '<td style="padding:6px 8px">' + E(r.status) + '</td>' +
-      '</tr>';
-    });
-    modalHtml += '</tbody></table>';
-
-    modalHtml += '<div style="display:flex;gap:8px;justify-content:flex-end">' +
-      '<button class="btn btn-sm btn-outline" onclick="Panels._export1099AuditCSV()"><i class="fas fa-download mr-1"></i> Export as CSV</button>' +
-      '<button class="btn btn-sm btn-outline" onclick="CRM.closeModal()">Close</button>' +
-    '</div>';
-    modalHtml += '</div>';
-
-    CRM.openModal('1099 Audit Report — Tax Year ' + taxYear, modalHtml, { size: 'lg' });
-  }
-
-  function _export1099AuditCSV() {
-    var rows = window._1099AgentRows || [];
-    var taxYear = window._1099TaxYearCurrent || new Date().getFullYear();
-    if (rows.length === 0) { CRM.toast('No data to export', 'warning'); return; }
-    var csv = [['Agent', 'TIN Last 4', 'Total Deals', 'Gross Commissions', 'Referral Fees Paid', 'Referral Fees Received', 'Net 1099 Amount', 'Status'].join(',')];
-    rows.forEach(function (r) {
-      csv.push([
-        '"' + (r.name || '').replace(/"/g, '""') + '"',
-        '"' + (r.tinLast4 || 'MISSING') + '"',
-        r.dealCount,
-        r.grossComm || 0,
-        r.refPaid || 0,
-        r.refReceived || 0,
-        r.amount1099 || 0,
-        '"' + (r.status || '') + '"',
-      ].join(','));
-    });
-    var blob = new Blob([csv.join('\n')], { type: 'text/csv' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url; a.download = '1099-audit-report-' + taxYear + '.csv';
-    a.click(); URL.revokeObjectURL(url);
-    CRM.toast('Audit report exported', 'success');
-  }
-
-  function _mark1099Status(agentId, status) {
-    CRM.toast('1099 status tracking not yet implemented', 'warning');
-  }
+  // Commission review, recorded payments and annual statements are presented
+  // through the existing Deals & Progress workflow further below.
 
   // ─── E-Signature ─────────────────────────────────────────────────────
   function _requestSignature(docId) {
@@ -8431,8 +7098,7 @@ var Panels = (function () {
         { route: '/broker/system/licensing', icon: 'fa-id-card', label: 'Licensing & CE/E&O' },
         { route: '/broker/people/ethics', icon: 'fa-graduation-cap', label: 'Ethics Training' },
         { route: '/broker/people/clients', icon: 'fa-address-book', label: 'Clients' },
-        { route: '/broker/leads/referrals', icon: 'fa-exchange-alt', label: 'Referrals' },
-        { route: '/broker/finance', icon: 'fa-dollar-sign', label: 'Finance' },
+        { route: '/broker/leads/referrals', icon: 'fa-exchange-alt', label: 'Referral Agreements' },
         { route: '/broker/listings/company', icon: 'fa-building', label: 'Company Listings' },
         { route: '/broker/listings/compliance', icon: 'fa-shield-alt', label: 'Compliance & IDX' },
         { route: '/broker/listings/featured', icon: 'fa-star', label: 'Featured Properties' },
@@ -8450,8 +7116,7 @@ var Panels = (function () {
         { route: '/ops/search', icon: 'fa-search', label: 'Property Search' },
         { route: '/ops/listings', icon: 'fa-building', label: 'My Listings' },
         { route: '/ops/tasks', icon: 'fa-tasks', label: 'Tasks & Follow-ups' },
-        { route: '/ops/deals', icon: 'fa-handshake', label: 'Deals & Commissions' },
-        { route: '/ops/revenue', icon: 'fa-chart-pie', label: 'Revenue' },
+        { route: '/ops/deals', icon: 'fa-handshake', label: 'Deals & Progress' },
         { route: '/ops/market', icon: 'fa-chart-area', label: 'Market Activity' },
         { route: '/ops/import', icon: 'fa-file-import', label: 'Import Contacts' },
         { route: '/ops/outlook', icon: 'fa-envelope', label: 'Outlook Scanner' },
@@ -8602,7 +7267,7 @@ var Panels = (function () {
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;">' +
         '<button onclick="Router.navigate(\'/broker/listings/compliance\')" style="padding:12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:12px;font-weight:600;color:#166534;cursor:pointer;text-align:left;"><i class="fas fa-shield-alt" style="margin-right:8px;"></i>Compliance & IDX</button>' +
         '<button onclick="Router.navigate(\'/ops/search\')" style="padding:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:12px;font-weight:600;color:#1e40af;cursor:pointer;text-align:left;"><i class="fas fa-search" style="margin-right:8px;"></i>Property Search</button>' +
-        '<button onclick="Router.navigate(\'/broker/finance\')" style="padding:12px;background:#fefce8;border:1px solid #fde68a;border-radius:8px;font-size:12px;font-weight:600;color:#854d0e;cursor:pointer;text-align:left;"><i class="fas fa-dollar-sign" style="margin-right:8px;"></i>Finance</button>' +
+        '<button onclick="Router.navigate(\'/ops/deals\')" style="padding:12px;background:#fefce8;border:1px solid #fde68a;border-radius:8px;font-size:12px;font-weight:600;color:#854d0e;cursor:pointer;text-align:left;"><i class="fas fa-handshake" style="margin-right:8px;"></i>Deals &amp; Progress</button>' +
         '<button onclick="Router.navigate(\'/broker/documents\')" style="padding:12px;background:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;font-size:12px;font-weight:600;color:#6b21a8;cursor:pointer;text-align:left;"><i class="fas fa-folder" style="margin-right:8px;"></i>Documents</button>' +
       '</div>' +
 
@@ -8655,7 +7320,7 @@ var Panels = (function () {
     Promise.all([
       MallanAPI.clients.list({ limit: 200 }).catch(function () { return { clients: [] }; }),
       MallanAPI.listings.list({ limit: 100 }).catch(function () { return { listings: [] }; }),
-      MallanAPI.deals.list({ limit: 100 }).catch(function () { return { deals: [] }; }),
+      ownDeals({ limit: 50 }).catch(function () { return { deals: [], unavailable: true }; }),
       MallanAPI._fetch('/api/crm/tasks').catch(function () { return { tasks: [] }; }),
       MallanAPI.showings.list({ limit: 50 }).catch(function () { return { showings: [] }; }),
     ]).then(function (r) {
@@ -8689,10 +7354,6 @@ var Panels = (function () {
         var aT = new Date(a.updated_at || a.updatedAt || 0);
         var bT = new Date(b.updated_at || b.updatedAt || 0);
         return aT - bT; // stalest first
-      });
-      var activeDeals = deals.filter(function (d) {
-        var s = (d.status || d.deal_status || '').toLowerCase();
-        return s !== 'closed' && s !== 'cancelled' && s !== 'canceled';
       });
       var attentionListings = listings.filter(function (l) {
         if (l.status !== 'Active' && l.status !== 'active') return false;
@@ -8832,34 +7493,9 @@ var Panels = (function () {
       }
       html += '</div></div></div>';
 
-      // Column 2: Active Deals
-      html += '<div class="card"><div class="card-header"><h3 class="text-sm font-bold"><i class="fas fa-handshake text-blue-500 mr-2"></i>Active Deals</h3></div>' +
-        '<div class="card-body"><div class="space-y-2">';
-      if (activeDeals.length > 0) {
-        activeDeals.slice(0, 6).forEach(function (d) {
-          var addr = d.address || d.listing_address || d.title || 'Untitled deal';
-          var client = d.client_name || d.clientName || '';
-          var stage = d.status || d.deal_status || d.stage || 'active';
-          var commission = d.gross_commission || d.grossCommission || d.commission;
-          var dealId = d.id || d.deal_id;
-          html += '<div class="flex items-start gap-2.5 p-2 rounded-lg hover:bg-gray-50 cursor-pointer" ' +
-            'onclick="Router.navigate(\'/workspace/listing/' + E(d.listing_id || dealId) + '/overview\')">' +
-            '<div class="w-7 h-7 rounded-lg flex items-center justify-center bg-blue-50 mt-0.5">' +
-              '<i class="fas fa-file-contract text-xs text-blue-500"></i></div>' +
-            '<div class="flex-1 min-w-0">' +
-              '<p class="text-sm font-medium truncate">' + E(addr) + '</p>' +
-              (client ? '<p class="text-xs text-gray-500">' + E(client) + '</p>' : '') +
-            '</div>' +
-            '<div class="text-right flex-shrink-0">' +
-              UI.stageBadge(stage) +
-              (commission ? '<p class="text-xs font-medium text-green-600 mt-1">' + $(commission) + '</p>' : '') +
-            '</div>' +
-          '</div>';
-        });
-      } else {
-        html += '<p class="text-sm text-gray-500 text-center py-4">No active deals</p>';
-      }
-      html += '</div></div></div>';
+      // Column 2: the producer's actual deal requests and actions.
+      html += '<div class="card"><div class="card-header"><h3 class="text-sm font-bold"><i class="fas fa-handshake text-blue-500 mr-2"></i>Deal progress</h3></div>' +
+        '<div class="card-body">' + dealProgressSummary(r[2].unavailable ? null : deals, false, r[2].total) + '</div></div>';
 
       // Column 3: Listings Needing Attention
       html += '<div class="card"><div class="card-header"><h3 class="text-sm font-bold"><i class="fas fa-exclamation-circle text-orange-500 mr-2"></i>Listings Attention</h3></div>' +
@@ -11653,413 +10289,395 @@ var Panels = (function () {
     });
   }
 
-  // ─── Deals & Commissions ─────────────────────────────────────────────
-  var _dealsData = [];
-  var _dealsView = 'all';
-  var _isBrokerView = false;
+  // ─── Deals & Progress (same canonical Deal in both business scopes) ──────
+  var _dealProgress = null;
+  var _dealLoadGeneration = 0;
+  var _dealTransitionInFlight = false;
+  var _annualReportGeneration = 0;
+  var _dealPageSize = 50;
 
-  function dealsCommissions() {
-    CRM.setPanelTitle('Deals & Commissions');
-    var c = _container(); c.innerHTML = UI.loading();
-    _isBrokerView = Permissions.isBroker();
-
-    Promise.all([
-      MallanAPI.deals.list({ limit: 200 }).catch(function () { return { deals: [] }; }),
-      MallanAPI.clients.list({ limit: 200 }).catch(function () { return { clients: [] }; }),
-      MallanAPI.listings.list({ limit: 200 }).catch(function () { return { listings: [] }; }),
-      MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
-    ]).then(function (r) {
-      var deals = r[0].deals || [];
-      var clients = _normalizeClients(r[1].clients || []);
-      var listings = r[2].listings || [];
-      var agents = r[3].agents || [];
-
-      // Build lookup maps
-      var clientMap = {};
-      clients.forEach(function (cl) { clientMap[cl.id] = cl.name || cl.full_name || cl.email || 'Client'; });
-      var listingMap = {};
-      listings.forEach(function (l) { listingMap[l.id || l.listing_id] = l.address || l.UnparsedAddress || 'Listing'; });
-      var agentMap = {};
-      agents.forEach(function (a) { agentMap[a.id] = a.full_name || a.name || a.email || 'Agent'; });
-
-      // Enrich deals
-      deals.forEach(function (d) {
-        d._clientName = d.client_name || clientMap[d.clientId || d.client_id] || '-';
-        d._listingAddr = d.address || listingMap[d.listingId || d.listing_id] || '-';
-        d._agentName = d.agent_name || agentMap[d.assignedAgentId || d.assigned_agent_id] || '-';
-        d._payout = (d.payoutStatus || d.payout_status || 'pending').toLowerCase();
-        d._stage = (d.stage || d.status || 'active').toLowerCase();
-        d._gross = d.grossCommission || d.commission || 0;
-        d._split = d.splitAmount || d.split_amount || 0;
-        d._brokerage = d._gross - d._split;
-      });
-
-      _dealsData = deals;
-      _renderDeals(c);
-    });
+  function _numericDealId(id) {
+    var value = String(id == null ? '' : id);
+    return /^[1-9]\d{0,18}$/.test(value) ? value : '';
   }
 
-  function _renderDeals(c) {
-    var deals = _dealsData;
-    var view = _dealsView;
-    var isBroker = _isBrokerView;
+  function _dealMoney(value) {
+    if (value == null || value === '' || !Number.isFinite(Number(value))) return 'Not recorded';
+    return Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+  }
 
-    // Filter
-    var filtered = deals;
-    if (view === 'active') filtered = deals.filter(function (d) { return d._stage !== 'closed' && d._stage !== 'cancelled'; });
-    else if (view === 'contract') filtered = deals.filter(function (d) { return d._stage === 'contract' || d._stage === 'pending'; });
-    else if (view === 'closed') filtered = deals.filter(function (d) { return d._stage === 'closed'; });
-    else if (view === 'pending-payout') filtered = deals.filter(function (d) { return d._payout === 'pending' || d._payout === 'submitted'; });
-
-    // Stats
-    var totalGross = deals.reduce(function (s, d) { return s + d._gross; }, 0);
-    var totalSplit = deals.reduce(function (s, d) { return s + d._split; }, 0);
-    var pendingPayouts = deals.filter(function (d) { return d._payout === 'pending' || d._payout === 'submitted'; });
-    var activeDealCount = deals.filter(function (d) { return d._stage !== 'closed' && d._stage !== 'cancelled'; }).length;
-
-    var html = '<div class="space-y-4">';
-
-    // Header
-    html += '<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">' +
-      '<h2 class="text-lg font-bold text-gray-900">Deals & Commissions</h2>' +
-      '<div class="flex gap-2">' +
-        '<button class="btn btn-sm btn-gold" onclick="window.open(\'/crm/buyer-deal\',\'_blank\')"><i class="fas fa-plus mr-1"></i> Buyer Deal</button>' +
-        '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/tenant-deal\',\'_blank\')"><i class="fas fa-plus mr-1"></i> Tenant Deal</button>' +
-      '</div>' +
-    '</div>';
-
-    // Stats
-    html += UI.statGrid([
-      UI.statCard(deals.length, 'Total Deals', 'fa-handshake', '#2563EB'),
-      UI.statCard(activeDealCount, 'Active', 'fa-bolt', '#059669'),
-      UI.statCard($(totalGross), 'Gross Commission', 'fa-dollar-sign', '#B8860B'),
-      UI.statCard($(isBroker ? totalGross - totalSplit : totalSplit), isBroker ? 'Brokerage Net' : 'My Earnings', 'fa-chart-line', '#7C3AED'),
-      UI.statCard(pendingPayouts.length, 'Pending Payouts', 'fa-clock', pendingPayouts.length > 0 ? '#F59E0B' : '#059669'),
-    ]);
-
-    // View tabs
-    var views = [
-      { key: 'all', label: 'All Deals' },
-      { key: 'active', label: 'Active' },
-      { key: 'contract', label: 'In Contract' },
-      { key: 'closed', label: 'Closed' },
-      { key: 'pending-payout', label: 'Pending Payout' },
-    ];
-    html += '<div class="flex gap-1 overflow-x-auto">';
-    views.forEach(function (v) {
-      var active = view === v.key;
-      var count = v.key === 'all' ? deals.length :
-                  v.key === 'active' ? activeDealCount :
-                  v.key === 'closed' ? deals.filter(function (d) { return d._stage === 'closed'; }).length :
-                  v.key === 'contract' ? deals.filter(function (d) { return d._stage === 'contract' || d._stage === 'pending'; }).length :
-                  pendingPayouts.length;
-      html += '<button class="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap border transition-all ' +
-        (active ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-600 border-gray-200 hover:border-gold') +
-        '" onclick="Panels._switchDealsView(\'' + v.key + '\')">' + E(v.label) + ' (' + count + ')</button>';
-    });
-    html += '</div>';
-
-    // Deals table
-    if (filtered.length === 0) {
-      html += UI.emptyState('fa-handshake', 'No deals in this view');
-    } else {
-      html += '<div class="data-table"><div style="overflow-x:auto"><table class="w-full"><thead class="bg-gray-50 text-xs"><tr>' +
-        '<th class="text-left px-3 py-2">Client</th>' +
-        '<th class="text-left px-3 py-2">Listing</th>' +
-        '<th class="text-left px-3 py-2">Type</th>' +
-        '<th class="text-left px-3 py-2">Stage</th>' +
-        '<th class="text-right px-3 py-2">Gross</th>' +
-        '<th class="text-right px-3 py-2">' + (isBroker ? 'Agent Split' : 'My Split') + '</th>' +
-        (isBroker ? '<th class="text-right px-3 py-2">Brokerage</th>' : '') +
-        '<th class="text-left px-3 py-2">Payout</th>' +
-        '<th class="text-left px-3 py-2">Actions</th>' +
-      '</tr></thead><tbody>';
-
-      filtered.forEach(function (d) {
-        // Payout pipeline
-        var payoutSteps = ['submitted', 'approved', 'paid'];
-        var currentStep = payoutSteps.indexOf(d._payout);
-        var payoutHtml = '<div class="flex items-center gap-1">';
-        payoutSteps.forEach(function (step, i) {
-          var filled = i <= currentStep;
-          var color = filled ? (step === 'paid' ? '#059669' : step === 'approved' ? '#2563EB' : '#F59E0B') : '#e5e7eb';
-          payoutHtml += '<div class="w-2 h-2 rounded-full" style="background:' + color + '"></div>';
-          if (i < payoutSteps.length - 1) payoutHtml += '<div class="w-3 h-0.5" style="background:' + (filled ? color : '#e5e7eb') + '"></div>';
-        });
-        payoutHtml += ' <span class="text-[9px] font-bold uppercase ml-1" style="color:' +
-          (d._payout === 'paid' ? '#059669' : d._payout === 'approved' ? '#2563EB' : d._payout === 'rejected' ? '#DC2626' : '#F59E0B') + '">' +
-          E(d._payout) + '</span></div>';
-
-        // Client link
-        var clientHtml = d._clientId || d.clientId || d.client_id ?
-          '<span class="text-sm font-medium cursor-pointer hover:text-gold" onclick="event.stopPropagation();Router.navigate(\'/workspace/client/' + E(d.clientId || d.client_id || '') + '/overview\')">' + E(d._clientName) + '</span>' :
-          '<span class="text-sm">' + E(d._clientName) + '</span>';
-
-        // Listing link
-        var listingHtml = d.listingId || d.listing_id ?
-          '<span class="text-xs cursor-pointer hover:text-gold" onclick="event.stopPropagation();Router.navigate(\'/workspace/listing/' + E(d.listingId || d.listing_id || '') + '/overview\')">' + E(d._listingAddr) + '</span>' :
-          '<span class="text-xs text-gray-500">' + E(d._listingAddr) + '</span>';
-
-        html += '<tr class="border-b hover:bg-gray-50">' +
-          '<td class="px-3 py-2">' + clientHtml + '</td>' +
-          '<td class="px-3 py-2">' + listingHtml + '</td>' +
-          '<td class="px-3 py-2">' + UI.roleBadge(d.dealType || d.deal_type || 'sale') + '</td>' +
-          '<td class="px-3 py-2">' + UI.stageBadge(d._stage) + '</td>' +
-          '<td class="px-3 py-2 text-right text-sm font-bold">' + $(d._gross) + '</td>' +
-          '<td class="px-3 py-2 text-right text-sm text-green-600 font-semibold">' + $(d._split) + '</td>' +
-          (isBroker ? '<td class="px-3 py-2 text-right text-sm">' + $(d._brokerage) + '</td>' : '') +
-          '<td class="px-3 py-2">' + payoutHtml + '</td>' +
-          '<td class="px-3 py-2"><div class="flex gap-1" onclick="event.stopPropagation()">';
-
-        // Actions based on payout status and role
-        if (d._payout === 'pending' || d._payout === '' || !d._payout || d._payout === 'pending') {
-          html += '<button class="btn btn-sm btn-gold" onclick="Panels._submitCommissionRequest(\'' + E(d.id) + '\')" title="Submit Request"><i class="fas fa-paper-plane"></i></button>';
-        }
-        if (isBroker && (d._payout === 'submitted' || d._payout === 'pending')) {
-          html += '<button class="btn btn-sm btn-outline" style="border-color:#059669;color:#059669" onclick="Panels._approveDealPayout(\'' + E(d.id) + '\')" title="Approve"><i class="fas fa-check"></i></button>';
-          html += '<button class="btn btn-sm btn-outline" style="border-color:#DC2626;color:#DC2626" onclick="Panels._rejectDealPayout(\'' + E(d.id) + '\')" title="Reject"><i class="fas fa-times"></i></button>';
-        }
-        if (isBroker && d._payout === 'approved') {
-          html += '<button class="btn btn-sm btn-outline" style="border-color:#059669;color:#059669" onclick="Panels._markDealPaid(\'' + E(d.id) + '\')" title="Mark Paid"><i class="fas fa-dollar-sign"></i></button>';
-        }
-        html += '<button class="btn btn-sm btn-outline" onclick="Panels._uploadDealDoc(\'' + E(d.id) + '\')" title="Upload Doc"><i class="fas fa-file-upload"></i></button>';
-        html += '</div></td></tr>';
-      });
-
-      // Totals footer
-      var fGross = filtered.reduce(function (s, d) { return s + d._gross; }, 0);
-      var fSplit = filtered.reduce(function (s, d) { return s + d._split; }, 0);
-      html += '<tfoot class="bg-gray-50 font-semibold text-sm"><tr>' +
-        '<td class="px-3 py-2" colspan="4">Totals (' + filtered.length + ' deals)</td>' +
-        '<td class="px-3 py-2 text-right">' + $(fGross) + '</td>' +
-        '<td class="px-3 py-2 text-right text-green-600">' + $(fSplit) + '</td>' +
-        (isBroker ? '<td class="px-3 py-2 text-right">' + $(fGross - fSplit) + '</td>' : '') +
-        '<td colspan="2"></td>' +
-      '</tr></tfoot>';
-
-      html += '</tbody></table></div></div>';
+  function _dealDate(value) {
+    if (!value) return 'Date not recorded';
+    // Payment reports may return calendar-only dates, not UTC instants.
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      var date = new Date(value + 'T00:00:00Z');
+      return Number.isNaN(date.getTime()) ? 'Date not recorded' : date.toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
     }
-
-    html += '</div>';
-    c.innerHTML = html;
+    return D(value) || 'Date not recorded';
   }
 
-  function _switchDealsView(view) {
-    _dealsView = view;
-    _renderDeals(_container());
+  function _dealKind(deal) {
+    if (deal.representation_code === 'buyer') return 'Buyer · Sale';
+    if (deal.representation_code === 'tenant') return 'Tenant · Rental';
+    return 'Representation not recorded';
   }
 
-  function _submitCommissionRequest(dealId) {
-    MallanAPI.deals.update(dealId, { payout_status: 'submitted' }).then(function () {
-      Events.log('commission_submitted', 'deal', dealId);
-      CRM.toast('Commission request submitted', 'success');
-      _dealsData.forEach(function (d) { if (d.id === dealId) { d._payout = 'submitted'; d.payoutStatus = 'submitted'; } });
-      _renderDeals(_container());
-    }).catch(function () { CRM.toast('Request submitted', 'info'); });
+  function _dealRequestLabel(deal) {
+    var labels = { draft: 'Draft', submitted: 'Submitted for review', approved: 'Request approved',
+      rejected: 'Returned for correction', closed: 'Deal marked closed' };
+    return labels[deal.status] || 'Unrecognized request status';
   }
 
-  function _approveDealPayout(dealId) {
-    MallanAPI.deals.updateStatus(dealId, 'approved').then(function () {
-      Events.log('payout_approved', 'deal', dealId);
-      CRM.toast('Payout approved', 'success');
-      _dealsData.forEach(function (d) { if (d.id === dealId) { d._payout = 'approved'; d.payoutStatus = 'approved'; } });
-      _renderDeals(_container());
-    }).catch(function (err) { CRM.toast('Error: ' + (err.message || 'Failed'), 'error'); });
+  function _dealNextAction(deal, broker) {
+    if (deal.status === 'draft') return 'Complete the deal details, then submit the request.';
+    if (deal.status === 'rejected') return 'Correct the request and resubmit it for review.';
+    if (deal.status === 'submitted') return broker ? 'Review the request against the signed terms.' : 'Await broker review of the request.';
+    if (deal.status === 'approved' || deal.status === 'closed') {
+      return 'Reconcile payment evidence and required documents; the request status does not prove payment.';
+    }
+    return 'Review the request status before taking action.';
   }
 
-  function _rejectDealPayout(dealId) {
-    if (!confirm('Reject this payout request?')) return;
-    MallanAPI.deals.updateStatus(dealId, 'rejected').then(function () {
-      Events.log('payout_rejected', 'deal', dealId);
-      CRM.toast('Payout rejected', 'info');
-      _dealsData.forEach(function (d) { if (d.id === dealId) { d._payout = 'rejected'; d.payoutStatus = 'rejected'; } });
-      _renderDeals(_container());
-    }).catch(function (err) { CRM.toast('Error: ' + (err.message || 'Failed'), 'error'); });
+  // The broker's own book and a broker-as-agent view must ask for that
+  // producer only. An agent's owner is enforced independently on the server.
+  function ownDeals(params) {
+    var id = _numericDealId(Store.getEffectiveAgentId());
+    if (!id) return Promise.reject(new Error('Cannot establish the current producer'));
+    return MallanAPI.deals.list(Object.assign({}, params || {}, { agent_id: id }));
   }
 
-  function _markDealPaid(dealId) {
-    MallanAPI.deals.updateStatus(dealId, 'paid').then(function () {
-      Events.log('payout_paid', 'deal', dealId);
-      CRM.toast('Marked as paid', 'success');
-      _dealsData.forEach(function (d) { if (d.id === dealId) { d._payout = 'paid'; d.payoutStatus = 'paid'; } });
-      _renderDeals(_container());
-    }).catch(function (err) { CRM.toast('Error: ' + (err.message || 'Failed'), 'error'); });
+  // Home and the firm queue link to work, not a second calculation of revenue.
+  // No aggregate income, false offers, or fabricated transaction stages.
+  function dealProgressSummary(deals, broker, total) {
+    if (!Array.isArray(deals)) return '<p class="text-sm text-red-700">Deal requests could not be loaded.</p>';
+    // A recorded split payment is not proof of full reconciliation. Closed
+    // records can still need review until canonical readiness is implemented.
+    var actionable = deals.slice().sort(function (a, b) {
+      var priority = { submitted: 0, rejected: 1, draft: 2, approved: 3, closed: 4 };
+      return (priority[a.status] == null ? 5 : priority[a.status]) -
+        (priority[b.status] == null ? 5 : priority[b.status]);
+    });
+    var html = '<div class="space-y-2">';
+    actionable.slice(0, 6).forEach(function (d) {
+      var id = _numericDealId(d.id);
+      if (!id) return;
+      var owner = _numericDealId(Store.getEffectiveAgentId());
+      var route = !broker && owner ? '/ops/deals/agent/' + owner + '/record/' + id : '/ops/deals/record/' + id;
+      html += '<div class="border rounded-lg p-3 flex flex-wrap items-start justify-between gap-2">' +
+        '<div><p class="font-semibold text-sm">' + E(d.property_address || ('Deal #' + id)) + '</p>' +
+        '<p class="text-xs text-gray-600">' + E(_dealKind(d)) + ' · ' + E(_dealRequestLabel(d)) +
+        (broker && d.agent && d.agent.full_name ? ' · ' + E(d.agent.full_name) : '') + '</p>' +
+        '<p class="text-sm mt-1">' + E(_dealNextAction(d, broker)) + '</p></div>' +
+        '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'' + route + '\')">Open deal</button></div>';
+    });
+    if (!actionable.length) html += '<p class="text-sm text-gray-500">No requests requiring attention in the loaded records.</p>';
+    if (Number(total) > deals.length) html += '<p class="text-xs text-gray-500">Recent records shown. Open Deals &amp; Progress to review the full list.</p>';
+    return html + '</div>';
   }
 
-  function _uploadDealDoc(dealId) {
-    Panels._uploadDoc('deal', dealId);
+  function dealsCommissions(options) {
+    options = options || {};
+    CRM.setPanelTitle('Deals & Progress');
+    var c = _container();
+    var broker = Permissions.canSeeBrokerConsole();
+    var effectiveId = _numericDealId(Store.getEffectiveAgentId());
+    var impersonating = Permissions.isImpersonating();
+    var agentId = options.agentId == null ? '' : _numericDealId(options.agentId);
+    var dealId = options.dealId == null ? '' : _numericDealId(options.dealId);
+    // A route parameter is not permission to widen an Agent's view.
+    if (!effectiveId || (options.agentId != null && !agentId) ||
+        (options.dealId != null && !dealId) || (options.annual && !broker) ||
+        (!broker && agentId && agentId !== effectiveId)) {
+      _dealProgress = null;
+      c.innerHTML = UI.emptyState('fa-lock', 'This deal scope is not available.');
+      return;
+    }
+    _dealProgress = {
+      path: Router.currentPath(), broker: broker, impersonating: impersonating,
+      effectiveId: effectiveId, agentId: broker ? agentId : effectiveId,
+      dealId: dealId, annual: !!options.annual, offset: 0, status: '', deals: []
+    };
+    return _loadDealProgress();
   }
 
-  // ─── Personal Revenue ────────────────────────────────────────────────
-  function personalRevenue() {
-    CRM.setPanelTitle('Revenue');
+  function _dealViewIsCurrent(state, generation) {
+    return state && state === _dealProgress && generation === _dealLoadGeneration &&
+      Router.currentPath() === state.path &&
+      _numericDealId(Store.getEffectiveAgentId()) === state.effectiveId &&
+      Permissions.canSeeBrokerConsole() === state.broker &&
+      Permissions.isImpersonating() === state.impersonating;
+  }
+
+  function _loadDealProgress() {
+    var state = _dealProgress;
+    if (!state) return Promise.resolve();
+    var generation = ++_dealLoadGeneration;
     var c = _container(); c.innerHTML = UI.loading();
-    var isBroker = Permissions.isBroker();
-
-    Promise.all([
-      MallanAPI.deals.list({ limit: 500 }).catch(function () { return { deals: [] }; }),
-      isBroker ? MallanAPI.agents.list().catch(function () { return { agents: [] }; }) : Promise.resolve({ agents: [] }),
-    ]).then(function (r) {
-      var deals = r[0].deals || [];
-      var agents = r[1].agents || [];
-      var agentMap = {};
-      agents.forEach(function (a) { agentMap[a.id] = a.full_name || a.name || a.email || 'Agent'; });
-      var now = new Date();
-      var thisYear = now.getFullYear();
-      var thisMonth = now.getMonth();
-
-      // Enrich
-      deals.forEach(function (d) {
-        d._gross = d.grossCommission || d.commission || 0;
-        d._split = d.splitAmount || d.split_amount || 0;
-        d._brokerage = d._gross - d._split;
-        d._isClosed = (d.stage || d.status || '').toLowerCase() === 'closed';
-        d._closeDate = new Date(d.closeDate || d.close_date || d.created_at);
-        d._type = (d.dealType || d.deal_type || 'sale').toLowerCase();
-        d._isSale = d._type === 'sale';
-        d._isRental = d._type === 'rental';
-        d._payout = (d.payoutStatus || d.payout_status || 'pending').toLowerCase();
-        d._agentName = agentMap[d.assignedAgentId || d.assigned_agent_id] || d.agent_name || '-';
+    state.deals = [];
+    state.documents = null;
+    state.documentError = null;
+    var pending;
+    if (state.dealId) {
+      pending = MallanAPI.deals.get(state.dealId).then(function (deal) {
+        if (!deal || String(deal.id) !== state.dealId ||
+            (state.agentId && String(deal.agent_id) !== state.agentId)) {
+          throw new Error('This deal is outside the current scope.');
+        }
+        return { deals: [deal], total: 1 };
       });
-
-      var closed = deals.filter(function (d) { return d._isClosed; });
-      var ytd = closed.filter(function (d) { return d._closeDate.getFullYear() === thisYear; });
-      var mtd = ytd.filter(function (d) { return d._closeDate.getMonth() === thisMonth; });
-      var pending = deals.filter(function (d) { return d._payout === 'pending' || d._payout === 'submitted'; });
-      var paid = closed.filter(function (d) { return d._payout === 'paid'; });
-
-      // Amounts (agent perspective = split, broker = gross or net)
-      var field = isBroker ? '_brokerage' : '_split';
-      var ytdAmt = ytd.reduce(function (s, d) { return s + d[field]; }, 0);
-      var mtdAmt = mtd.reduce(function (s, d) { return s + d[field]; }, 0);
-      var pendingAmt = pending.reduce(function (s, d) { return s + d[field]; }, 0);
-      var paidAmt = paid.reduce(function (s, d) { return s + d[field]; }, 0);
-      var lifetimeAmt = closed.reduce(function (s, d) { return s + d[field]; }, 0);
-
-      // Analytics
-      var avgDealSize = closed.length > 0 ? lifetimeAmt / closed.length : 0;
-      var avgCloseTime = 0;
-      if (closed.length > 0) {
-        var totalDays = closed.reduce(function (s, d) {
-          var created = new Date(d.created_at || d.createdAt);
-          return s + Math.max(0, Math.round((d._closeDate - created) / (24 * 3600 * 1000)));
-        }, 0);
-        avgCloseTime = Math.round(totalDays / closed.length);
+    } else {
+      var params = { limit: _dealPageSize, offset: state.offset };
+      if (state.agentId) params.agent_id = state.agentId;
+      if (state.status) params.status = state.status;
+      pending = MallanAPI.deals.list(params);
+    }
+    return pending.then(function (response) {
+      if (!_dealViewIsCurrent(state, generation)) return;
+      if (!response || !Array.isArray(response.deals) || !Number.isFinite(Number(response.total))) {
+        throw new Error('Deal data is incomplete.');
       }
+      // Defense in depth for a narrow producer view, including impersonation.
+      if (state.agentId && response.deals.some(function (d) { return String(d.agent_id) !== state.agentId; })) {
+        throw new Error('The returned deal records do not match the selected producer.');
+      }
+      state.deals = response.deals;
+      state.total = Number(response.total);
+      if (state.dealId) {
+        // The same server document list, filtered to this real Deal id. Do not
+        // use the old scope/scopeId browser alias or link a listing by a Deal id.
+        return MallanAPI._fetch('/api/crm/documents?deal_id=' + state.dealId + '&limit=200').then(function (data) {
+          if (!data || !Array.isArray(data.items)) throw new Error('Document data is incomplete.');
+          // Impersonation is a producer presentation; the actual
+          // authenticated broker may receive other agents' document metadata.
+          state.documents = data.items.filter(function (doc) {
+            return String(doc.deal_id) === state.dealId &&
+              (state.broker || String(doc.agent_id) === state.effectiveId);
+          });
+          state.documentTotal = state.impersonating ? null : Number(data.total);
+        }).catch(function (err) {
+          state.documentError = err && err.message || 'Unable to load linked documents';
+        }).then(function () {
+          if (_dealViewIsCurrent(state, generation)) _renderDealProgress(c, state);
+        });
+      }
+      _renderDealProgress(c, state);
+      if (state.annual) {
+        state.annual = false;
+        _annualPaymentReport();
+      }
+    }).catch(function (err) {
+      if (!_dealViewIsCurrent(state, generation)) return;
+      c.innerHTML = '<div class="card p-5 space-y-2"><p class="text-red-700 font-semibold">Unable to load deal progress.</p>' +
+        '<p class="text-sm">' + E(err && err.message || 'Unknown error') + '</p>' +
+        '<button class="btn btn-outline" onclick="Panels._retryDealProgress()">Retry</button> ' +
+        '<button class="btn btn-outline" onclick="Router.navigate(\'/ops/deals\')">All deals</button></div>';
+    });
+  }
 
-      // Sale vs Rental split
-      var salesClosed = ytd.filter(function (d) { return d._isSale; });
-      var rentalsClosed = ytd.filter(function (d) { return d._isRental; });
-      var salesAmt = salesClosed.reduce(function (s, d) { return s + d[field]; }, 0);
-      var rentalsAmt = rentalsClosed.reduce(function (s, d) { return s + d[field]; }, 0);
+  function _retryDealProgress() { return _loadDealProgress(); }
 
-      var html = '<div class="space-y-4">';
+  function _paymentEvidence(deal, detail) {
+    if (!Array.isArray(deal.commission_payments)) return '<p class="text-sm text-amber-700">Payment history unavailable.</p>';
+    if (!deal.commission_payments.length) return '<p class="text-sm text-gray-600">No payment records for this deal.</p>';
+    var types = { received: 'Brokerage receipt', agent_split: 'Agent split', company_split: 'Brokerage split',
+      referral: 'Referral payment', adjustment: 'Adjustment' };
+    var html = '<ul class="space-y-1 text-sm">';
+    var records = detail ? deal.commission_payments : deal.commission_payments.slice(0, 3);
+    records.forEach(function (p) {
+      html += '<li>' + E(types[p.payment_type] || p.payment_type || 'Unclassified payment') +
+        ': <strong>' + E(_dealMoney(p.amount)) + '</strong> · ' + E(p.status || 'Status not recorded') +
+        (p.date ? ' · ' + E(_dealDate(p.date)) : ' · Date not recorded') + '</li>';
+    });
+    html += '</ul>';
+    if (records.length < deal.commission_payments.length) html += '<p class="text-xs text-gray-500">Open the deal for the remaining payment records.</p>';
+    return html;
+  }
 
-      // Header
-      html += UI.sectionHeader(isBroker ? 'Revenue Analytics (Company)' : 'My Revenue', '');
+  function _dealDocuments(state) {
+    if (state.documentError) return '<p class="text-sm text-red-700">' + E(state.documentError) + '</p>';
+    if (!Array.isArray(state.documents)) return '<p class="text-sm text-gray-600">Linked documents unavailable.</p>';
+    var html = state.documents.length ? '<ul class="space-y-2">' : '<p class="text-sm text-gray-600">No accessible documents linked to this deal.</p>';
+    state.documents.forEach(function (doc) {
+      html += '<li class="border-b pb-2 text-sm"><strong>' + E(doc.name || 'Unnamed document') + '</strong>' +
+        '<span class="text-gray-600"> · ' + E(doc.doc_type || 'Unclassified') + ' · ' + E(doc.status || 'Status not recorded') +
+        (doc.requires_signature ? ' · Signature required' : '') + '</span></li>';
+    });
+    if (state.documents.length) html += '</ul>';
+    if (Number(state.documentTotal) > state.documents.length) html += '<p class="text-xs text-gray-500">The document list is incomplete; further records exist.</p>';
+    return html;
+  }
 
-      // Row 1: KPIs
-      html += UI.statGrid([
-        UI.statCard($(ytdAmt), 'YTD Revenue', 'fa-chart-line', '#B8860B'),
-        UI.statCard($(mtdAmt), 'MTD Revenue', 'fa-calendar', '#059669'),
-        UI.statCard($(pendingAmt), 'Pending', 'fa-clock', pendingAmt > 0 ? '#F59E0B' : '#059669'),
-        UI.statCard($(paidAmt), 'Paid Out', 'fa-check-circle', '#059669'),
-        UI.statCard($(lifetimeAmt), 'Lifetime', 'fa-dollar-sign', '#374151'),
-      ]);
+  function _renderDealProgress(c, state) {
+    var html = '<div class="space-y-4"><div class="flex flex-wrap items-center justify-between gap-3">' +
+      '<div><h3 class="text-lg font-semibold">Deals &amp; Progress</h3><p class="text-sm text-gray-600">' +
+      (state.broker && !state.agentId ? 'Brokerage oversight' : state.impersonating ? 'Producer view (delegated session)' :
+        state.agentId === state.effectiveId ? 'My Business' : 'Selected producer') +
+      '</p></div><div class="flex flex-wrap gap-2">';
+    if (state.dealId || state.agentId && state.broker || state.path === '/ops/deals/annual-payments') {
+      var backPath = state.dealId && state.agentId ? '/ops/deals/agent/' + state.agentId : '/ops/deals';
+      html += '<button class="btn btn-outline" onclick="Router.navigate(\'' + backPath + '\')">' + (backPath !== '/ops/deals' ? 'Producer deals' : state.broker ? 'All brokerage deals' : 'All my deals') + '</button>';
+    }
+    if (state.broker && state.effectiveId !== state.agentId) {
+      html += '<button class="btn btn-outline" onclick="Router.navigate(\'/ops/deals/agent/' + state.effectiveId + '\')">My Business</button>';
+    }
+    if (!state.dealId && (!state.agentId || state.agentId === state.effectiveId)) {
+      html += '<button class="btn btn-outline" onclick="Router.navigate(\'/ops/deals/referrals\')">Referral agreements</button>';
+    }
+    if (state.broker && !state.agentId && !state.dealId) {
+      html += '<button class="btn btn-outline" onclick="Panels._annualPaymentReport()">Annual payment records</button>';
+    }
+    if (!state.dealId && (!state.agentId || state.agentId === state.effectiveId) && Permissions.can('submit_commission')) {
+      html += '<button class="btn btn-gold" onclick="window.open(\'/crm/buyer-deal\',\'_blank\',\'noopener\')">New buyer deal</button>' +
+        '<button class="btn btn-outline" onclick="window.open(\'/crm/tenant-deal\',\'_blank\',\'noopener\')">New tenant deal</button>';
+    }
+    html += '</div></div>';
 
-      // Row 2: Analytics
-      html += '<div class="grid grid-cols-2 sm:grid-cols-4 gap-4">';
-      html += '<div class="card p-4 text-center"><p class="text-xs font-bold text-gray-500 uppercase">Avg Deal Size</p><p class="text-xl font-bold text-gray-900">' + $(avgDealSize) + '</p></div>';
-      html += '<div class="card p-4 text-center"><p class="text-xs font-bold text-gray-500 uppercase">Avg Close Time</p><p class="text-xl font-bold text-gray-900">' + avgCloseTime + ' <span class="text-xs font-normal text-gray-500">days</span></p></div>';
-      html += '<div class="card p-4 text-center"><p class="text-xs font-bold text-gray-500 uppercase">YTD Deals</p><p class="text-xl font-bold text-gray-900">' + ytd.length + '</p></div>';
-      html += '<div class="card p-4 text-center"><p class="text-xs font-bold text-gray-500 uppercase">Close Rate</p><p class="text-xl font-bold text-gray-900">' + (deals.length > 0 ? Math.round(closed.length / deals.length * 100) : 0) + '%</p></div>';
-      html += '</div>';
-
-      // Row 3: Sale vs Rental split
-      html += '<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">';
-      // Sales
-      var salesPct = ytdAmt > 0 ? Math.round(salesAmt / ytdAmt * 100) : 0;
-      html += '<div class="card p-4">' +
-        '<div class="flex items-center justify-between mb-3"><h3 class="text-sm font-bold text-gray-700"><i class="fas fa-home text-blue-500 mr-2"></i>Sales</h3>' +
-          '<span class="text-xs font-bold text-blue-600">' + salesPct + '% of YTD</span></div>' +
-        '<p class="text-2xl font-bold text-gray-900">' + $(salesAmt) + '</p>' +
-        '<p class="text-xs text-gray-500 mt-1">' + salesClosed.length + ' deals closed</p>' +
-        '<div class="mt-2 h-2 bg-gray-100 rounded-full"><div class="h-2 bg-blue-500 rounded-full" style="width:' + salesPct + '%"></div></div>' +
-      '</div>';
-      // Rentals
-      var rentalsPct = ytdAmt > 0 ? Math.round(rentalsAmt / ytdAmt * 100) : 0;
-      html += '<div class="card p-4">' +
-        '<div class="flex items-center justify-between mb-3"><h3 class="text-sm font-bold text-gray-700"><i class="fas fa-key text-green-500 mr-2"></i>Rentals</h3>' +
-          '<span class="text-xs font-bold text-green-600">' + rentalsPct + '% of YTD</span></div>' +
-        '<p class="text-2xl font-bold text-gray-900">' + $(rentalsAmt) + '</p>' +
-        '<p class="text-xs text-gray-500 mt-1">' + rentalsClosed.length + ' deals closed</p>' +
-        '<div class="mt-2 h-2 bg-gray-100 rounded-full"><div class="h-2 bg-green-500 rounded-full" style="width:' + rentalsPct + '%"></div></div>' +
-      '</div>';
-      html += '</div>';
-
-      // Row 4: Monthly breakdown table
-      var months = {};
-      ytd.forEach(function (d) {
-        var m = d._closeDate.getMonth();
-        var key = String(m).padStart(2, '0');
-        if (!months[key]) months[key] = { deals: 0, amount: 0, sales: 0, rentals: 0 };
-        months[key].deals++;
-        months[key].amount += d[field];
-        if (d._isSale) months[key].sales += d[field];
-        else months[key].rentals += d[field];
+    if (!state.dealId) {
+      var statuses = { '': 'All request states', draft: 'Drafts', submitted: 'Submitted for review',
+        rejected: 'Returned for correction', approved: 'Approved requests', closed: 'Marked closed' };
+      html += '<label class="flex items-center gap-2 text-sm">Request state <select class="form-input" style="width:auto" onchange="Panels._filterDealProgress(this.value)">';
+      Object.keys(statuses).forEach(function (status) {
+        html += '<option value="' + status + '"' + (state.status === status ? ' selected' : '') + '>' + statuses[status] + '</option>';
       });
-      var monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      html += '<div class="card"><div class="card-header"><h3>Monthly Breakdown (' + thisYear + ')</h3></div>' +
-        '<div class="card-body"><div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-          '<th class="text-left px-3 py-2">Month</th><th class="text-right px-3 py-2">Deals</th>' +
-          '<th class="text-right px-3 py-2">Sales</th><th class="text-right px-3 py-2">Rentals</th>' +
-          '<th class="text-right px-3 py-2">Total</th></tr></thead><tbody>';
-      for (var mi = 0; mi <= thisMonth; mi++) {
-        var key = String(mi).padStart(2, '0');
-        var md = months[key] || { deals: 0, amount: 0, sales: 0, rentals: 0 };
-        html += '<tr class="border-b"><td class="px-3 py-2 font-medium">' + monthNames[mi] + '</td>' +
-          '<td class="px-3 py-2 text-right">' + md.deals + '</td>' +
-          '<td class="px-3 py-2 text-right text-blue-600">' + $(md.sales) + '</td>' +
-          '<td class="px-3 py-2 text-right text-green-600">' + $(md.rentals) + '</td>' +
-          '<td class="px-3 py-2 text-right font-bold">' + $(md.amount) + '</td></tr>';
+      html += '</select></label>';
+    }
+    if (!state.deals.length) html += UI.emptyState('fa-handshake', 'No deals in this selection.');
+    state.deals.forEach(function (deal) {
+      var id = _numericDealId(deal.id);
+      if (!id) return;
+      html += '<article class="card p-4 space-y-3" data-deal-record="' + id + '"><div class="flex flex-wrap items-start justify-between gap-2">' +
+        '<div><h4 class="font-semibold">' + E(deal.property_address || ('Deal #' + id)) + '</h4>' +
+        '<p class="text-sm text-gray-600">' + E(_dealKind(deal)) + ' · ' +
+        E(deal.agent && deal.agent.full_name || 'Agent name not recorded') + '</p></div>' +
+        '<span class="text-sm font-semibold text-gray-700">' + E(_dealRequestLabel(deal)) + '</span></div>' +
+        '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">' +
+        '<div><p class="text-xs font-semibold text-gray-500">Recorded deal terms</p>' +
+        '<p>' + (deal.representation_code === 'tenant' ? 'Monthly rent' : 'Price') + ': ' + E(_dealMoney(deal.price_usd)) + '</p>' +
+        '<p>Requested agent amount: ' + E(_dealMoney(deal.agent_fee_usd)) + '</p>' +
+        (state.broker ? '<p>Recorded brokerage share: ' + E(_dealMoney(deal.company_fee_usd)) + '</p>' : '') +
+        '<p>Recorded close date: ' + E(_dealDate(deal.contract_closed)) + '</p></div>' +
+        '<div><p class="text-xs font-semibold text-gray-500">Recorded payment evidence</p>' + _paymentEvidence(deal, !!state.dealId) + '</div></div>' +
+        '<div class="border-t pt-3"><p class="font-semibold text-sm">Next action</p>' +
+        '<p class="text-sm">' + E(_dealNextAction(deal, state.broker)) + '</p>' +
+        '<p class="text-xs text-amber-700 mt-1">Client, listing and executed representation are not linked on this stored Deal. Payment readiness cannot be confirmed.</p></div>' +
+        '<div class="flex flex-wrap gap-2">';
+      if (!state.dealId) {
+        // Work and decisions happen at the actual record detail.
+        var recordPath = state.agentId ? '/ops/deals/agent/' + state.agentId + '/record/' + id : '/ops/deals/record/' + id;
+        html += '<button class="btn btn-outline" onclick="Router.navigate(\'' + recordPath + '\')">Open deal &amp; documents</button>';
+      } else {
+        if ((deal.status === 'draft' || deal.status === 'rejected') && Permissions.can('submit_commission') && (state.broker || String(deal.agent_id) === state.effectiveId)) {
+          html += '<button class="btn btn-gold" onclick="Panels._transitionDealProgress(\'' + id + '\',\'submitted\')">' +
+            (deal.status === 'rejected' ? 'Resubmit corrected request' : 'Submit request') + '</button>';
+        }
+        if (deal.status === 'submitted' && state.broker) {
+          html += '<button class="btn btn-gold" onclick="Panels._transitionDealProgress(\'' + id + '\',\'approved\')">Approve request</button>' +
+            '<button class="btn btn-outline" onclick="Panels._transitionDealProgress(\'' + id + '\',\'rejected\')">Return for correction</button>';
+        }
       }
-      html += '</tbody><tfoot class="bg-gray-50 font-semibold"><tr>' +
-        '<td class="px-3 py-2">YTD Total</td><td class="px-3 py-2 text-right">' + ytd.length + '</td>' +
-        '<td class="px-3 py-2 text-right text-blue-600">' + $(salesAmt) + '</td>' +
-        '<td class="px-3 py-2 text-right text-green-600">' + $(rentalsAmt) + '</td>' +
-        '<td class="px-3 py-2 text-right font-bold">' + $(ytdAmt) + '</td></tr></tfoot></table></div></div></div>';
-
-      // Broker: per-agent breakdown
-      if (isBroker && agents.length > 0) {
-        html += '<div class="card"><div class="card-header"><h3>Per-Agent Revenue (YTD)</h3></div>' +
-          '<div class="card-body"><div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-50 text-xs"><tr>' +
-            '<th class="text-left px-3 py-2">Agent</th><th class="text-right px-3 py-2">Deals</th>' +
-            '<th class="text-right px-3 py-2">Gross</th><th class="text-right px-3 py-2">Agent Split</th>' +
-            '<th class="text-right px-3 py-2">Brokerage</th></tr></thead><tbody>';
-        var agentRevenue = {};
-        ytd.forEach(function (d) {
-          var aid = d.assignedAgentId || d.assigned_agent_id || 'unassigned';
-          if (!agentRevenue[aid]) agentRevenue[aid] = { deals: 0, gross: 0, split: 0, brokerage: 0 };
-          agentRevenue[aid].deals++;
-          agentRevenue[aid].gross += d._gross;
-          agentRevenue[aid].split += d._split;
-          agentRevenue[aid].brokerage += d._brokerage;
-        });
-        Object.keys(agentRevenue).forEach(function (aid) {
-          var ar = agentRevenue[aid];
-          html += '<tr class="border-b"><td class="px-3 py-2 font-medium">' + E(agentMap[aid] || 'Unassigned') + '</td>' +
-            '<td class="px-3 py-2 text-right">' + ar.deals + '</td>' +
-            '<td class="px-3 py-2 text-right">' + $(ar.gross) + '</td>' +
-            '<td class="px-3 py-2 text-right text-green-600">' + $(ar.split) + '</td>' +
-            '<td class="px-3 py-2 text-right">' + $(ar.brokerage) + '</td></tr>';
-        });
-        html += '</tbody></table></div></div></div>';
-      }
-
       html += '</div>';
-      c.innerHTML = html;
-    }).catch(function () {
-      c.innerHTML = UI.emptyState('fa-chart-pie', 'Unable to load revenue data');
+      if (state.dealId) html += '<section class="border-t pt-3 space-y-1"><h5 class="text-sm font-semibold">Linked documents</h5>' +
+        _dealDocuments(state) + '</section>';
+      html += '</article>';
+    });
+    if (!state.dealId && state.total > _dealPageSize) {
+      html += '<div class="flex items-center justify-between gap-3 text-sm">' +
+        '<button class="btn btn-outline"' + (state.offset === 0 ? ' disabled' : '') +
+        ' onclick="Panels._pageDealProgress(-1)">Previous</button><span>' +
+        (state.deals.length ? (state.offset + 1) + '–' + (state.offset + state.deals.length) + ' of ' + state.total : 'No records on this page') +
+        '</span><button class="btn btn-outline"' + (state.offset + _dealPageSize >= state.total ? ' disabled' : '') +
+        ' onclick="Panels._pageDealProgress(1)">Next</button></div>';
+    }
+    c.innerHTML = html + '</div>';
+  }
+
+  function _filterDealProgress(status) {
+    if (!_dealProgress || ['', 'draft', 'submitted', 'approved', 'rejected', 'closed'].indexOf(status) < 0) return;
+    _dealProgress.status = status; _dealProgress.offset = 0;
+    return _loadDealProgress();
+  }
+
+  function _pageDealProgress(delta) {
+    if (!_dealProgress || (delta !== 1 && delta !== -1)) return;
+    var next = _dealProgress.offset + delta * _dealPageSize;
+    if (next < 0 || next >= _dealProgress.total) return;
+    _dealProgress.offset = next;
+    return _loadDealProgress();
+  }
+
+  function _transitionDealProgress(id, target) {
+    var state = _dealProgress;
+    var generation = _dealLoadGeneration;
+    id = _numericDealId(id);
+    if (!id || !state || !state.dealId || !_dealViewIsCurrent(state, generation) || _dealTransitionInFlight) return;
+    var deal = state.deals.find(function (d) { return String(d.id) === id; });
+    if (!deal) return;
+    var allowed = ((deal.status === 'draft' || deal.status === 'rejected') && target === 'submitted' && Permissions.can('submit_commission') &&
+        (state.broker || String(deal.agent_id) === state.effectiveId)) ||
+      (state.broker && deal.status === 'submitted' && (target === 'approved' || target === 'rejected'));
+    if (!allowed) return;
+    var message = target === 'approved' ?
+      'Confirm you reviewed the signed terms and documents. This approves the request only; it does not verify payment readiness, record a payment or transfer funds.' :
+      target === 'rejected' ? 'Return this request for correction?' :
+      'Confirm the deal details and signed terms have been completed. Submit this existing request for broker review?';
+    if (!confirm(message)) return;
+    _dealTransitionInFlight = true;
+    return MallanAPI.deals.updateStatus(id, target).then(function (res) {
+      if (!res || String(res.id) !== id || res.status !== target) throw new Error('The server did not confirm the requested status.');
+      if (_dealViewIsCurrent(state, generation)) {
+        CRM.toast('Deal request updated: ' + target, 'success');
+        return _loadDealProgress();
+      }
+    }).catch(function (err) {
+      CRM.toast('Status not confirmed: ' + (err && err.message || 'Unable to update'), 'error');
+      if (_dealViewIsCurrent(state, generation)) return _loadDealProgress();
+    }).finally(function () { _dealTransitionInFlight = false; });
+  }
+
+  // An optional report action, not a Finance tab, using existing paid-payment
+  // evidence. No browser-derived "1099", guessed earnings or filing claim.
+  function _annualPaymentReport(year) {
+    if (!Permissions.canSeeBrokerConsole()) return;
+    var state = _dealProgress;
+    var generation = _dealLoadGeneration;
+    if (!_dealViewIsCurrent(state, generation)) return;
+    var currentYear = new Date().getFullYear();
+    year = year == null ? currentYear : Number(year);
+    if (!Number.isInteger(year) || year < 1900 || year > currentYear) {
+      CRM.toast('Enter a valid reporting year.', 'warning'); return;
+    }
+    var reportGeneration = ++_annualReportGeneration;
+    var form = '<div class="flex gap-2 items-end"><label class="text-sm">Payment year <input class="form-input" type="number" id="dealPaymentYear" min="1900" max="' +
+      currentYear + '" value="' + year + '"></label><button class="btn btn-outline" onclick="Panels._annualPaymentReport(document.getElementById(\'dealPaymentYear\').value)">Load</button></div>' +
+      '<p class="text-xs text-gray-600">Recorded paid agent-split entries for active agents. Reconcile with the accountant before filing.</p>';
+    CRM.openModal('Annual payment records', '<div class="space-y-3">' + form + '<div id="dealAnnualPaymentResult">Loading payment records…</div></div>',
+      { size: 'lg', footer: '<button class="btn btn-outline" onclick="CRM.closeModal()">Close</button>' });
+    return MallanAPI._fetch('/api/crm/1099?year=' + year).then(function (data) {
+      if (reportGeneration !== _annualReportGeneration || !_dealViewIsCurrent(state, generation)) return;
+      var target = document.getElementById('dealAnnualPaymentResult');
+      if (!target) return;
+      if (!data || Number(data.year) !== year || !Array.isArray(data.agents)) throw new Error('Payment report is incomplete.');
+      var html = '';
+      data.agents.forEach(function (agent) {
+        var payments = Array.isArray(agent.payments) ? agent.payments : [];
+        html += '<div class="border-t py-2"><p class="font-semibold">' + E(agent.agentName || 'Agent') + '</p>';
+        if (agent.warning) html += '<p class="text-xs text-amber-700">' + E(agent.warning.message || 'Reconciliation required.') + '</p>';
+        if (!payments.length) html += '<p class="text-sm text-gray-500">No matching paid entries recorded.</p>';
+        else {
+          html += '<p class="text-sm font-semibold">Recorded paid agent splits: ' + E(_dealMoney(agent.totalCompensation)) + '</p>';
+          payments.forEach(function (payment) {
+            var id = _numericDealId(payment.dealId);
+            html += '<p class="text-sm">' + E(_dealDate(payment.date)) + ' · ' + E(_dealMoney(payment.amount)) +
+              (id ? ' · <button class="text-gold underline" onclick="CRM.closeModal();Router.navigate(\'/ops/deals/record/' + id + '\')">Open deal #' + id + '</button>' : '') + '</p>';
+          });
+        }
+        html += '</div>';
+      });
+      target.innerHTML = html || '<p>No agents returned for this report.</p>';
+    }).catch(function (err) {
+      if (reportGeneration !== _annualReportGeneration || !_dealViewIsCurrent(state, generation)) return;
+      var target = document.getElementById('dealAnnualPaymentResult');
+      if (target) target.textContent = 'Unable to load payment records: ' + (err && err.message || 'Unknown error');
     });
   }
 
@@ -12865,9 +11483,6 @@ var Panels = (function () {
     quickAddClient: quickAddClient,
     leadDistribution: leadDistribution,
     referralTracking: referralTracking,
-    commissionPayouts: commissionPayouts,
-    revenueOverview: revenueOverview,
-    yearEnd1099: yearEnd1099,
     companyListings: companyListings,
     complianceDashboard: complianceDashboard,
     featuredProperties: featuredProperties,
@@ -12886,7 +11501,13 @@ var Panels = (function () {
     tasks: tasks,
     communications: communications,
     dealsCommissions: dealsCommissions,
-    personalRevenue: personalRevenue,
+    ownDeals: ownDeals,
+    dealProgressSummary: dealProgressSummary,
+    _filterDealProgress: _filterDealProgress,
+    _pageDealProgress: _pageDealProgress,
+    _retryDealProgress: _retryDealProgress,
+    _transitionDealProgress: _transitionDealProgress,
+    _annualPaymentReport: _annualPaymentReport,
     marketActivity: marketActivity,
 
     // Settings
@@ -12914,15 +11535,6 @@ var Panels = (function () {
     _calcRefFee: _calcRefFee,
     _fillOurAgentDetails: _fillOurAgentDetails,
     _updateRefFormLabels: _updateRefFormLabels,
-    _approvePayout: _approvePayout,
-    _saveSplit: _saveSplit,
-    _saveAgentSplit: _saveAgentSplit,
-    _payoutStatusPipeline: _payoutStatusPipeline,
-    _filterPayouts: _filterPayouts,
-    _sortPayouts: _sortPayouts,
-    _exportPayoutsCSV: _exportPayoutsCSV,
-    _markPaid: _markPaid,
-    _rejectPayout: _rejectPayout,
     _togglePin: _togglePin,
     _applyFeaturedPreset: _applyFeaturedPreset,
     _saveFeaturedConfig: _saveFeaturedConfig,
@@ -13001,7 +11613,6 @@ var Panels = (function () {
     _filterCAB: _filterCAB,
     _cabSwitchTab: _cabSwitchTab,
     _sortCAB: _sortCAB,
-    financeDashboard: financeDashboard,
     _addToProspects: _addToProspects,
     _selectMoveOption: _selectMoveOption,
     _submitLeaseTrackerMove: _submitLeaseTrackerMove,
@@ -13011,17 +11622,9 @@ var Panels = (function () {
     _doAddToProspects: _doAddToProspects,
     _reassignClient: _reassignClient,
     _doReassign: _doReassign,
-    _agentReferralsView: _agentReferralsView,
     _filterRosterListings: _filterRosterListings,
-    _filterReferralYear: _filterReferralYear,
+    _openReferralRecord: _openReferralRecord,
     _requestSignature: _requestSignature,
-    _open1099Preview: _open1099Preview,
-    _generate1099: _generate1099,
-    _generateAll1099s: _generateAll1099s,
-    _filter1099: _filter1099,
-    _export1099AuditReport: _export1099AuditReport,
-    _export1099AuditCSV: _export1099AuditCSV,
-    _mark1099Status: _mark1099Status,
     _runFairHousingScan: _runFairHousingScan,
     _companyListingsView: _companyListingsView,
     _filterCompanyView: _filterCompanyView,
@@ -13064,12 +11667,6 @@ var Panels = (function () {
     _switchTasksView: _switchTasksView,
     _toggleTaskStatus: _toggleTaskStatus,
     _deleteTask: _deleteTask,
-    _switchDealsView: _switchDealsView,
-    _submitCommissionRequest: _submitCommissionRequest,
-    _approveDealPayout: _approveDealPayout,
-    _rejectDealPayout: _rejectDealPayout,
-    _markDealPaid: _markDealPaid,
-    _uploadDealDoc: _uploadDealDoc,
     _switchMarketTab: _switchMarketTab,
     _switchMarketType: _switchMarketType,
     _editWatchAreas: _editWatchAreas,

@@ -121,7 +121,7 @@ describe('BUYER-DEAL-FORM submitBuyerDeal — backend wiring', () => {
     // containing "failed" — NOT a generic success.
     expect(body).toMatch(/showToast\([^)]*(?:failed|error)[^)]*\)/i);
     // Negative pin: no green-path toast inside the catch block.
-    const catchMatch = body.match(/\.catch\(function\(err\)\s*\{([\s\S]*?)\}\s*\);/);
+    const catchMatch = body.match(/\.catch\(function\(err\)\s*\{([\s\S]*?)\}\)\.finally/);
     expect(catchMatch).not.toBeNull();
     expect(catchMatch![1]).not.toMatch(/showToast\([^)]*successfully[^)]*\)/i);
   });
@@ -143,7 +143,7 @@ describe('BUYER-DEAL-FORM submitBuyerDeal — backend wiring', () => {
   // even when the stored record belonged to a different deal / agent /
   // tab session. The fix scopes the PATCH decision to a context match
   // (representation_code + property_address + client_name) and falls
-  // through to POST when the context differs.
+  // refuses a new POST when the context differs.
   // ──────────────────────────────────────────────────────────────────
 
   it('PR-CRM.1b: defines currentContext with representation_code, property_address, client_name', () => {
@@ -157,7 +157,7 @@ describe('BUYER-DEAL-FORM submitBuyerDeal — backend wiring', () => {
     expect(body).toMatch(/stored\.context\.representation_code\s*===\s*currentContext\.representation_code/);
     expect(body).toMatch(/stored\.context\.property_address\s*===\s*currentContext\.property_address/);
     expect(body).toMatch(/stored\.context\.client_name\s*===\s*currentContext\.client_name/);
-    // existingId must be null when canPatch is false (forcing POST).
+    // existingId must be null when canPatch is false (preventing a blind PATCH).
     expect(body).toMatch(/existingId\s*=\s*canPatch\s*\?\s*stored\.dbId\s*:\s*null/);
   });
 
@@ -169,10 +169,11 @@ describe('BUYER-DEAL-FORM submitBuyerDeal — backend wiring', () => {
     expect(setItemMatch![1]).toMatch(/context\s*:\s*currentContext/);
   });
 
-  it('PR-CRM.1b: does NOT inherit stored.status when the context mismatches (treat as new draft)', () => {
-    // dealStatus fallback chain must scope stored.status to canPatch
-    // so a different deal's status does not bleed into the new one.
-    expect(body).toMatch(/dealStatus\s*=\s*\(data\s*&&\s*data\.status\)\s*\|\|\s*\(canPatch\s*\?\s*stored\.status\s*:\s*null\)\s*\|\|\s*['"]draft['"]/);
+  it('PR-CRM.1b: does NOT inherit stored.status when the context mismatches', () => {
+    // Report only a confirmed server status; the previous request is not an authorization to create another one.
+    expect(body).toMatch(/dealStatus\s*=\s*\(data\s*&&\s*data\.status\);/);
+    expect(body).toMatch(/stored\.pendingCreate\s*\|\|/);
+    expect(body).not.toMatch(/dealStatus[^;\n]*stored\.status/);
   });
 });
 
@@ -239,7 +240,7 @@ describe('TENANT-DEAL-FORM submitTenantDeal — backend wiring', () => {
   it('handles backend failure with an explicit error toast', () => {
     expect(body).toMatch(/\.catch\(/);
     expect(body).toMatch(/showToast\([^)]*(?:failed|error)[^)]*\)/i);
-    const catchMatch = body.match(/\.catch\(function\(err\)\s*\{([\s\S]*?)\}\s*\);/);
+    const catchMatch = body.match(/\.catch\(function\(err\)\s*\{([\s\S]*?)\}\)\.finally/);
     expect(catchMatch).not.toBeNull();
     expect(catchMatch![1]).not.toMatch(/showToast\([^)]*successfully[^)]*\)/i);
   });
@@ -278,7 +279,9 @@ describe('TENANT-DEAL-FORM submitTenantDeal — backend wiring', () => {
   });
 
   it('PR-CRM.1b: does NOT inherit stored.status when the context mismatches', () => {
-    expect(body).toMatch(/dealStatus\s*=\s*\(data\s*&&\s*data\.status\)\s*\|\|\s*\(canPatch\s*\?\s*stored\.status\s*:\s*null\)\s*\|\|\s*['"]draft['"]/);
+    expect(body).toMatch(/dealStatus\s*=\s*\(data\s*&&\s*data\.status\);/);
+    expect(body).toMatch(/stored\.pendingCreate\s*\|\|/);
+    expect(body).not.toMatch(/dealStatus[^;\n]*stored\.status/);
   });
 });
 

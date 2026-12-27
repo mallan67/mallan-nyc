@@ -133,6 +133,7 @@ var MallanAPI = (function () {
       function clearDealRecords() {
         try { sessionStorage.removeItem('buyerDealRecord'); } catch (e) { /* sessionStorage may be unavailable */ }
         try { sessionStorage.removeItem('tenantDealRecord'); } catch (e) { /* sessionStorage may be unavailable */ }
+        try { sessionStorage.removeItem('buyerCommRequest'); sessionStorage.removeItem('tenantCommRequest'); } catch (e) { /* obsolete local status */ }
       }
       return _fetch('/api/auth/logout', { method: 'POST' }).then(function () {
         _user = null;
@@ -397,6 +398,7 @@ var MallanAPI = (function () {
     list: function (params) {
       params = params || {};
       var qs = [];
+      if (params.agent_id != null) qs.push('agent_id=' + encodeURIComponent(params.agent_id));
       if (params.status) qs.push('status=' + encodeURIComponent(params.status));
       if (params.limit) qs.push('limit=' + params.limit);
       if (params.offset) qs.push('offset=' + params.offset);

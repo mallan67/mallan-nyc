@@ -4558,13 +4558,14 @@ LEADS
 CLIENTS
 LISTINGS
 DEALS
-MONEY
 COMPLIANCE
 INTELLIGENCE / EXCEPTIONS
 TECHNOLOGY
 ```
 
 Firm-scope `CLIENTS` is oversight over the same canonical Party and Opportunity records each Agent already works: representation coverage, required agreements and disclosures, source/share-rights exceptions and service follow-through. **It is not a second client roster and does not duplicate My Business client screens.**
+
+Commission, referral and payment-readiness work belongs to the existing Deal/Progress and referral-agreement records, including firm-wide exception review. It must not become a separate Finance or Revenue dashboard. An annual payment statement is a contextual report over the same recorded ledger, not another accounting system.
 
 `INTELLIGENCE / EXCEPTIONS` is the entry point to the firm exception set below and the brokerage signals in §22.1. It surfaces those signals; it does not compute a separate set of brokerage numbers.
 
@@ -4904,7 +4905,7 @@ Agent cannot silently edit broker-approved internal compensation terms.
 
 Broker-approved adjustments retain immutable history.
 
-## 19.7 Agent Money view
+## 19.7 Agent deal-linked commission progress
 
 Agent My Business should make money status understandable:
 
@@ -4934,7 +4935,7 @@ Each row should show, subject to permissions:
 
 Agents should be able to access their transaction-linked commission statements/reports.
 
-## 19.8 Brokerage Money queues
+## 19.8 Brokerage deal and referral payment exceptions
 
 Useful Brokerage queues:
 
@@ -4947,7 +4948,7 @@ APPROVED
 PAID
 ```
 
-Brokerage Money should let the Broker reconcile the signed client agreement, owner-authorized external-broker record where applicable, actual Mallan compensation received and downstream Agent/referral obligations without creating a second accounting truth.
+Deal/Progress oversight should let the Broker reconcile the signed client agreement, owner-authorized external-broker record where applicable, actual Mallan compensation received and downstream Agent/referral obligations without creating a second accounting truth.
 
 Mallan provides operational accounting/payment records; it does not replace the accountant.
 
@@ -6183,7 +6184,7 @@ Every important screen should answer:
 3. **What matters now?**
 4. **What can the Agent/Broker do next?**
 
-Do not expose every database field merely because it exists.
+Do not expose every database field merely because it exists. A metric must have a business purpose, an actual underlying work record or evidence, and a path to the appropriate action. Put relevant metrics next to that work or inside a useful report; do not add tabs or dashboards whose only purpose is displaying numbers or tracking status without an actionable workflow.
 
 Field exposure is one half of that rule. Which components a screen may carry at all is the contextual rendering contract in §23.10.
 
@@ -6204,7 +6205,6 @@ LISTINGS
 MARKETING
 REPORTS
 DEALS
-MONEY
 TASKS
 MY PROFILE
 ```
@@ -6225,7 +6225,7 @@ Useful groups:
 
 - Needs Attention;
 - My Business;
-- Money;
+- Transaction and referral actions needing attention (including actual commission/payment blockers);
 - Upcoming;
 - Priority Actions.
 
@@ -6297,13 +6297,13 @@ Internal source-professional/owner data, private supplemental research and inter
 
 Deal screens show the stage tracker, current responsibilities, missing documents, professional contacts, dates and payment readiness on the same canonical Transaction.
 
-## 23.6 Money
+## 23.6 Commission, referral and payment progress
 
-Agent Money emphasizes Expected / Blocked / Ready / Paid status.
+Deal/Progress and the existing referral-agreement workflow emphasize Expected / Blocked / Ready / Paid status in the context of the actual transaction or referral. A request approval is not evidence of a receipt or payout; those facts come from the existing payment records. Broker/Agent scope changes what records are visible, not the underlying records or calculation.
 
 Agent My Business must also expose the Agent's own incoming/outgoing referrals, including the agreed referral fee terms/percentage, expected/calculated amount, deal/progress state and fee payment/receipt state. Referral fee information for the Agent's own referral is not Broker-only.
 
-Brokerage Money adds firm-wide queues and brokerage totals without creating a separate commission or referral truth.
+Brokerage Deal/Progress adds firm-wide actionable exceptions over the same data. Brokerage totals and annual agent-payment statements may be accessed in a useful contextual report when the source and period can be verified; do not create a standalone Finance/Revenue tracking tab or a separate commission or referral truth.
 
 ## 23.7 My Profile
 
@@ -6326,7 +6326,6 @@ LEADS
 CLIENTS
 LISTINGS
 DEALS
-MONEY
 COMPLIANCE
 INTELLIGENCE / EXCEPTIONS
 TECHNOLOGY

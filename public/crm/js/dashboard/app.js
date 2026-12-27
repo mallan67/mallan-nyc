@@ -86,10 +86,11 @@ var CRM = (function () {
     Router.register('/broker/people/clients',      function () { Panels.clientAddressBook(); });
     Router.register('/broker/leads/distribution',  function () { Panels.clientAddressBook('unassigned'); }); // redirect → Clients "To Be Assigned"
     Router.register('/broker/leads/referrals',     function () { Panels.referralTracking(); });
-    Router.register('/broker/finance',             function () { Panels.financeDashboard(); }); // combined: Payouts | Revenue | 1099
-    Router.register('/broker/finance/payouts',     function () { Panels.financeDashboard('payouts'); });
-    Router.register('/broker/finance/revenue',     function () { Panels.financeDashboard('revenue'); });
-    Router.register('/broker/finance/1099',        function () { Panels.financeDashboard('1099'); });
+    // Legacy bookmarks lead to the existing work surface, never a separate finance dashboard.
+    Router.register('/broker/finance',             function () { Router.navigate('/ops/deals'); });
+    Router.register('/broker/finance/payouts',     function () { Router.navigate('/ops/deals'); });
+    Router.register('/broker/finance/revenue',     function () { Router.navigate('/ops/deals'); });
+    Router.register('/broker/finance/1099',        function () { Router.navigate('/ops/deals/annual-payments'); });
     Router.register('/broker/listings/company',    function () { Panels.companyListings(); });
     Router.register('/broker/listings/compliance', function () { Panels.complianceDashboard(); });
     Router.register('/broker/listings/featured',   function () { Panels.featuredProperties(); });
@@ -132,7 +133,12 @@ var CRM = (function () {
     Router.register('/ops/listings',         function () { Panels.myListings(); });
     Router.register('/ops/tasks',            function () { Panels.tasks(); });
     Router.register('/ops/deals',            function () { Panels.dealsCommissions(); });
-    Router.register('/ops/revenue',          function () { Panels.personalRevenue(); });
+    Router.register('/ops/deals/record/:id', function (p) { Panels.dealsCommissions({ dealId: p.id }); });
+    Router.register('/ops/deals/agent/:id',  function (p) { Panels.dealsCommissions({ agentId: p.id }); });
+    Router.register('/ops/deals/agent/:agentId/record/:id', function (p) { Panels.dealsCommissions({ agentId: p.agentId, dealId: p.id }); });
+    Router.register('/ops/deals/annual-payments', function () { Panels.dealsCommissions({ annual: true }); });
+    Router.register('/ops/deals/referrals', function () { Panels.referralTracking(); });
+    Router.register('/ops/revenue',          function () { Router.navigate('/ops/deals'); });
     Router.register('/ops/market',           function () { Panels.marketActivity(); });
     Router.register('/ops/import',          function () { Panels.importFromEmail(); });
     Router.register('/ops/outlook',         function () { Panels.outlookScanner(); });
@@ -314,17 +320,6 @@ var CRM = (function () {
       _appendBadge('/broker/leads/distribution', count);
     }).catch(function () { /* silent */ });
 
-    // Commission Payouts — pending
-    MallanAPI.deals.list({ limit: 200 }).then(function (data) {
-      var deals = data.deals || data || [];
-      if (!Array.isArray(deals)) return;
-      var count = deals.filter(function (d) {
-        var status = d.payoutStatus || d.payout_status || '';
-        return status === 'pending';
-      }).length;
-      _appendBadge('/broker/finance/payouts', count);
-    }).catch(function () { /* silent */ });
-
     // Compliance — urgent alerts
     try {
       var urgent = (Alerts.getActive() || []).filter(function (a) { return a.severity === 'urgent'; }).length;
@@ -383,8 +378,7 @@ var CRM = (function () {
         { route: '/broker/system/licensing', icon: 'fa-id-card', label: 'Licensing & CE/E&O' },
         { route: '/broker/people/ethics', icon: 'fa-graduation-cap', label: 'Ethics Training' },
         { route: '/broker/people/clients', icon: 'fa-address-book', label: 'Clients' },
-        { route: '/broker/leads/referrals', icon: 'fa-exchange-alt', label: 'Referrals' },
-        { route: '/broker/finance', icon: 'fa-dollar-sign', label: 'Finance' },
+        { route: '/broker/leads/referrals', icon: 'fa-exchange-alt', label: 'Referral Agreements' },
         { route: '/broker/listings/company', icon: 'fa-building', label: 'Company Listings' },
         { route: '/broker/listings/compliance', icon: 'fa-shield-alt', label: 'Compliance & IDX' },
         { route: '/broker/listings/featured', icon: 'fa-star', label: 'Featured Properties' },
@@ -411,8 +405,7 @@ var CRM = (function () {
       { route: '/ops/search', icon: 'fa-search', label: 'Property Search' },
       { route: '/ops/listings', icon: 'fa-building', label: 'My Listings' },
       { route: '/ops/tasks', icon: 'fa-tasks', label: 'Tasks & Follow-ups' },
-      { route: '/ops/deals', icon: 'fa-handshake', label: 'Deals & Commissions' },
-      { route: '/ops/revenue', icon: 'fa-chart-pie', label: 'Revenue' },
+      { route: '/ops/deals', icon: 'fa-handshake', label: 'Deals & Progress' },
       { route: '/ops/market', icon: 'fa-chart-area', label: 'Market Activity' },
       { route: '/ops/import', icon: 'fa-file-import', label: 'Import Contacts' },
       { route: '/ops/outlook', icon: 'fa-envelope', label: 'Outlook Scanner' },
@@ -1535,10 +1528,7 @@ var CRM = (function () {
       routes.push({ route: '/broker/people/agents', label: 'Agent Roster', group: 'Broker Console' });
       routes.push({ route: '/broker/people/clients', label: 'Client Address Book', group: 'Broker Console' });
       routes.push({ route: '/broker/leads/distribution', label: 'Lead Distribution', group: 'Broker Console' });
-      routes.push({ route: '/broker/leads/referrals', label: 'Referral Tracking', group: 'Broker Console' });
-      routes.push({ route: '/broker/finance/payouts', label: 'Commission Payouts', group: 'Broker Console' });
-      routes.push({ route: '/broker/finance/revenue', label: 'Revenue Overview', group: 'Broker Console' });
-      routes.push({ route: '/broker/finance/1099', label: '1099 Year-End', group: 'Broker Console' });
+      routes.push({ route: '/broker/leads/referrals', label: 'Referral Agreements', group: 'Broker Console' });
       routes.push({ route: '/broker/listings/company', label: 'Company Listings', group: 'Broker Console' });
       routes.push({ route: '/broker/listings/compliance', label: 'Compliance Dashboard', group: 'Broker Console' });
       routes.push({ route: '/broker/listings/featured', label: 'Featured Properties', group: 'Broker Console' });
@@ -1557,8 +1547,7 @@ var CRM = (function () {
     routes.push({ route: '/ops/pipeline', label: 'Pipeline', group: 'Operations' });
     routes.push({ route: '/ops/tasks', label: 'Tasks & Follow-ups', group: 'Operations' });
     routes.push({ route: '/ops/communications', label: 'Communications', group: 'Operations' });
-    routes.push({ route: '/ops/deals', label: 'Deals & Commissions', group: 'Operations' });
-    routes.push({ route: '/ops/revenue', label: 'Revenue', group: 'Operations' });
+    routes.push({ route: '/ops/deals', label: 'Deals & Progress', group: 'Operations' });
     routes.push({ route: '/ops/market', label: 'Market Activity', group: 'Operations' });
     // Settings
     routes.push({ route: '/settings/profile', label: 'My Profile', group: 'Settings' });

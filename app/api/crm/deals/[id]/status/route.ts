@@ -31,14 +31,12 @@ export async function PATCH(
   if (isAuthError(auth)) return auth;
 
   const { id } = await params;
-  const numericId = parseInt(id);
-
-  if (isNaN(numericId)) {
+  if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) {
     return NextResponse.json({ error: "Invalid deal ID" }, { status: 400 });
   }
 
   const deal = await prisma.deal.findUnique({
-    where: { id: BigInt(numericId) },
+    where: { id: BigInt(id) },
   });
 
   if (!deal) {
@@ -101,10 +99,15 @@ export async function PATCH(
     updateData.contract_closed = new Date();
   }
 
-  await prisma.deal.update({
-    where: { id: deal.id },
+  // Two simultaneous review clicks must not both claim a transition from
+  // the same state. Re-read on a stale-state refusal.
+  const updated = await prisma.deal.updateMany({
+    where: { id: deal.id, status: currentStatus },
     data: updateData,
   });
+  if (updated.count !== 1) {
+    return NextResponse.json({ error: "Deal status changed. Reload before reviewing." }, { status: 409 });
+  }
 
   await logAuditEvent(
     "status_change",

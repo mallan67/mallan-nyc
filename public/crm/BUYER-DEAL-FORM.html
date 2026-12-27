@@ -138,6 +138,8 @@ body { font-family: Manrope, sans-serif; }
     </div>
 </div>
 
+<div id="buyerSavedDealContext" class="hidden px-6 py-2 text-sm bg-blue-50 border-b"><span id="buyerSavedDealStatus"></span> <a id="buyerSavedDealLink" class="text-blue-700 underline ml-2" href="#" target="_blank" rel="noopener">Open this deal in CRM</a></div>
+
 <!-- MOBILE TAB BAR -->
 <div class="mobile-tabs overflow-x-auto bg-white border-b px-2 py-1.5 gap-1" style="display:none;">
     <button onclick="showBuyerMainTab(1)" class="mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full bg-blue-600 text-white whitespace-nowrap">Listing Search</button>
@@ -1136,62 +1138,8 @@ body { font-family: Manrope, sans-serif; }
             <textarea id="commBuyerNotes" rows="3" placeholder="Any additional notes for the broker (referral fees, adjustments, etc.)" class="field-input"></textarea>
         </div>
 
-        <!-- Status Tracker -->
-        <div class="mt-4 bg-gray-50 rounded-lg p-4">
-            <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Request Status</p>
-            <div class="flex items-center gap-0 overflow-x-auto">
-                <div class="flex flex-col items-center min-w-[90px]" id="commBuyerStep1">
-                    <div class="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold">1</div>
-                    <p class="text-[10px] font-semibold text-blue-700 mt-1 text-center">Draft</p>
-                </div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commBuyerStep2">
-                    <div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">2</div>
-                    <p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Submitted</p>
-                </div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commBuyerStep3">
-                    <div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">3</div>
-                    <p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Under Review</p>
-                </div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commBuyerStep4">
-                    <div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">4</div>
-                    <p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Approved</p>
-                </div>
-                <div class="flex-1 h-0.5 bg-gray-300 min-w-[30px]"></div>
-                <div class="flex flex-col items-center min-w-[90px]" id="commBuyerStep5">
-                    <div class="w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold">5</div>
-                    <p class="text-[10px] font-semibold text-gray-400 mt-1 text-center">Paid</p>
-                </div>
-            </div>
+        <p class="text-xs text-gray-600 mt-3">Commission information is saved to the same deal. Review the stored request, documents and payment evidence in Deals &amp; Progress. Payment method, client identity, notes and other worksheet-only details are not stored on the current Deal record.</p>
 
-            <!-- Status Details (shown after submission) -->
-            <div id="commBuyerStatusDetails" class="hidden mt-4 border-t pt-3">
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Submitted</p>
-                        <p class="text-xs font-medium text-gray-700" id="commBuyerSubmitDate">--</p>
-                    </div>
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Reviewed By</p>
-                        <p class="text-xs font-medium text-gray-700" id="commBuyerReviewer">--</p>
-                    </div>
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Review Date</p>
-                        <p class="text-xs font-medium text-gray-700" id="commBuyerReviewDate">--</p>
-                    </div>
-                    <div>
-                        <p class="text-[10px] text-gray-500 uppercase font-semibold">Payment Date</p>
-                        <p class="text-xs font-medium text-gray-700" id="commBuyerPaymentDate">--</p>
-                    </div>
-                </div>
-                <div id="commBuyerRejectionNote" class="hidden mt-3 bg-red-50 border border-red-200 rounded-lg p-3">
-                    <p class="text-xs font-semibold text-red-800"><i class="fas fa-exclamation-triangle mr-1"></i> Rejection Note</p>
-                    <p class="text-xs text-red-700 mt-1" id="commBuyerRejectionReason"></p>
-                </div>
-            </div>
-        </div>
     </div>
 
     <!-- Action Buttons -->
@@ -1251,6 +1199,7 @@ function initLoggedInAgent() {
         MallanAPI.init().then(function(data) {
             if (data.authenticated && data.user) {
                 populate(data.user);
+                checkBuyerCommStatus();
             } else {
                 console.warn('[BuyerDealForm] Not authenticated — agent fields left blank');
             }
@@ -1273,8 +1222,9 @@ function cancelBuyerForm() {
 function showBuyerMainTab(tabNum) {
     if (tabNum === 7) {
         var st = (document.getElementById('buyerDealStatus') || {}).value || '';
-        if (st !== 'Sold' && st !== 'SoldThruUs') return;
-        populateBuyerCommissionFields();
+        if (st !== 'Sold' && st !== 'SoldThruUs' && !buyerVerifiedRequestStatus) return;
+        // Do not overwrite the saved request with a new worksheet when reopening it.
+        if (!buyerVerifiedRequestStatus) populateBuyerCommissionFields();
     }
     document.querySelectorAll('.buyer-main-tab').forEach(function(t) { t.style.display = 'none'; });
     var tab = document.getElementById('buyerMainTab' + tabNum);
@@ -1523,6 +1473,22 @@ function updateBuyerHeaderBar() {
 // ══════════════════════════════════════════════════════
 // STATUS LOGIC
 // ══════════════════════════════════════════════════════
+var buyerVerifiedRequestStatus = '';
+function refreshBuyerCommissionAccess(isClosed) {
+    var tab7 = document.getElementById('sidebarTab7');
+    var mobile7 = document.getElementById('mobileTab7');
+    var lock = document.getElementById('buyerCommTabLock');
+    if (isClosed || buyerVerifiedRequestStatus) {
+        if (tab7) { tab7.disabled = false; tab7.classList.remove('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.add('text-gray-700'); }
+        if (mobile7) { mobile7.disabled = false; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-green-100 text-green-700'; }
+        if (lock) { lock.classList.remove('fa-lock','text-gray-300'); lock.classList.add('fa-lock-open','text-green-500'); }
+    } else {
+        if (tab7) { tab7.disabled = true; tab7.classList.add('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.remove('text-gray-700'); }
+        if (mobile7) { mobile7.disabled = true; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-gray-200 text-gray-400 pointer-events-none'; }
+        if (lock) { lock.classList.add('fa-lock','text-gray-300'); lock.classList.remove('fa-lock-open','text-green-500'); }
+    }
+}
+
 function updateBuyerStatusFields() {
     var status = (document.getElementById('buyerDealStatus') || {}).value || 'Draft';
     var now = new Date().toLocaleString();
@@ -1532,18 +1498,7 @@ function updateBuyerStatusFields() {
     document.getElementById('buyerSoldPriceField').style.display = isClosed ? '' : 'none';
     document.getElementById('buyerCloseDateField').style.display = isClosed ? '' : 'none';
 
-    var tab7 = document.getElementById('sidebarTab7');
-    var mobile7 = document.getElementById('mobileTab7');
-    var lock = document.getElementById('buyerCommTabLock');
-    if (isClosed) {
-        if (tab7) { tab7.disabled = false; tab7.classList.remove('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.add('text-gray-700'); }
-        if (mobile7) { mobile7.disabled = false; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-green-100 text-green-700'; }
-        if (lock) { lock.classList.remove('fa-lock','text-gray-300'); lock.classList.add('fa-lock-open','text-green-500'); }
-    } else {
-        if (tab7) { tab7.disabled = true; tab7.classList.add('opacity-50','pointer-events-none','text-gray-400'); tab7.classList.remove('text-gray-700'); }
-        if (mobile7) { mobile7.disabled = true; mobile7.className = 'mobile-tab px-3 py-1.5 text-xs font-semibold rounded-full whitespace-nowrap bg-gray-200 text-gray-400 pointer-events-none'; }
-        if (lock) { lock.classList.add('fa-lock','text-gray-300'); lock.classList.remove('fa-lock-open','text-green-500'); }
-    }
+    refreshBuyerCommissionAccess(isClosed);
 
     var badge = document.getElementById('buyerDraftBadge');
     if (badge) {
@@ -1674,101 +1629,13 @@ function submitBuyerCommissionRequest() {
         return;
     }
 
-    var agentPayout = (document.getElementById('commBuyerAgentPayout') || {}).textContent || '$0';
-    var companyShare = (document.getElementById('commBuyerCompanyShare') || {}).textContent || '$0';
-
-    var propertyAddress = (document.getElementById('buyerStreetAddress') || {}).value || '';
-    var ourSidePct = parseFloat((document.getElementById('commBuyerOurSidePct') || {}).value) || 0;
-    var agentSplitPct = parseFloat((document.getElementById('commBuyerAgentSplitPct') || {}).value) || 0;
-    var parsedPrice = parseFloat(price.replace(/[^0-9.]/g, '')) || 0;
-    var parsedTotalPct = parseFloat(totalPct) || 0;
-    var grossAmt = parsedPrice * (parsedTotalPct / 100);
-    var agentFee = grossAmt * (ourSidePct / 100) * (agentSplitPct / 100);
-    var companyFee = grossAmt * (ourSidePct / 100) - agentFee;
-
-    // Build request data for local state
-    var requestData = {
-        requestId: 'CR-' + Date.now().toString(36).toUpperCase(),
-        status: 'Submitted',
-        submittedDate: new Date().toLocaleString(),
-        rlsId: (document.getElementById('commBuyerRlsId') || {}).value || '',
-        price: price,
-        agentPayout: agentPayout,
-        companyShare: companyShare,
-        payMethod: payMethod.value,
-        closingDate: closingDate
-    };
-    sessionStorage.setItem('buyerCommRequest', JSON.stringify(requestData));
-
-    // Persist to API
-    if (typeof MallanAPI !== 'undefined' && MallanAPI.deals) {
-        var contractSignedIso = contractDate ? new Date(contractDate + 'T00:00:00').toISOString() : null;
-        var contractClosedIso = closingDate ? new Date(closingDate + 'T00:00:00').toISOString() : null;
-        MallanAPI.deals.create({
-            representation_code: 'buyer',
-            property_address: propertyAddress,
-            price_usd: parsedPrice,
-            commission_rate_percent: parsedTotalPct,
-            split_percent: agentSplitPct,
-            agent_fee_usd: agentFee,
-            company_fee_usd: companyFee,
-            gross_commission_usd: grossAmt,
-            contract_signed: contractSignedIso,
-            contract_closed: contractClosedIso
-        }).then(function(data) {
-            requestData.dbId = data.id;
-            sessionStorage.setItem('buyerCommRequest', JSON.stringify(requestData));
-        }).catch(function(err) {
-            console.error('[BuyerDeal] API save failed:', err);
-            showToast('Warning: Saved locally but failed to sync to server', 'warning');
-        });
+    var formClient = (document.getElementById('buyerClientName') || {}).value || '';
+    if (!formClient || formClient.trim() !== String(buyerName).trim()) {
+        alert('The commission request must name the same client as this deal. Correct the client section before submitting.');
+        return;
     }
-
-    // Update stepper to step 2
-    updateBuyerCommStepper(2);
-
-    // Show status details
-    document.getElementById('commBuyerSubmitDate').textContent = requestData.submittedDate;
-    document.getElementById('commBuyerStatusDetails').classList.remove('hidden');
-
-    // Disable submit, show edit button
-    document.getElementById('commBuyerSubmitBtn').classList.add('hidden');
-    document.getElementById('commBuyerEditBtn').classList.remove('hidden');
-
-    // Lock commission fields
-    setBuyerCommFieldsReadonly(true);
-
-    showToast('Commission request submitted — awaiting broker review');
-
-    // Add to history timeline
-    addBuyerHistoryEntry('Commission Request Submitted', 'Request ' + requestData.requestId + ' submitted for broker review. Agent payout: ' + agentPayout, 'fa-paper-plane', 'green');
-}
-
-function updateBuyerCommStepper(currentStep) {
-    for (var i = 1; i <= 5; i++) {
-        var stepEl = document.getElementById('commBuyerStep' + i);
-        if (!stepEl) continue;
-        var circle = stepEl.querySelector('div');
-        var label = stepEl.querySelector('p');
-        if (i < currentStep) {
-            // Completed steps — green
-            circle.className = 'w-8 h-8 rounded-full bg-green-500 text-white flex items-center justify-center text-xs font-bold';
-            label.className = 'text-[10px] font-semibold text-green-700 mt-1 text-center';
-        } else if (i === currentStep) {
-            // Current step — blue
-            circle.className = 'w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold';
-            label.className = 'text-[10px] font-semibold text-blue-700 mt-1 text-center';
-        } else {
-            // Future steps — gray
-            circle.className = 'w-8 h-8 rounded-full bg-gray-300 text-gray-500 flex items-center justify-center text-xs font-bold';
-            label.className = 'text-[10px] font-semibold text-gray-400 mt-1 text-center';
-        }
-    }
-    // Update connector lines
-    var lines = document.querySelectorAll('#buyerMainTab7 .flex-1.h-0\\.5');
-    lines.forEach(function(line, idx) {
-        line.className = 'flex-1 h-0.5 min-w-[30px] ' + (idx < currentStep - 1 ? 'bg-green-400' : 'bg-gray-300');
-    });
+    if (!confirm('Submit the same Deal request? Other worksheet-only fields are not saved as transaction evidence in the current CRM.')) return;
+    return submitBuyerDeal(false, true);
 }
 
 function setBuyerCommFieldsReadonly(locked) {
@@ -1791,95 +1658,89 @@ function enableBuyerCommEdit() {
 }
 
 function resubmitBuyerCommission() {
-    // Re-validate
-    var price = (document.getElementById('commBuyerFinalPrice') || {}).value;
-    var totalPct = (document.getElementById('commBuyerTotalPct') || {}).value;
-    if (!price || !totalPct) { alert('Sale Price and Commission % are required.'); return; }
-
-    // Update stored request
-    var stored = JSON.parse(sessionStorage.getItem('buyerCommRequest') || '{}');
-    stored.status = 'Submitted';
-    stored.resubmittedDate = new Date().toLocaleString();
-    sessionStorage.setItem('buyerCommRequest', JSON.stringify(stored));
-
-    // Reset stepper to step 2
-    updateBuyerCommStepper(2);
-    document.getElementById('commBuyerSubmitDate').textContent = stored.resubmittedDate + ' (resubmitted)';
-
-    // Lock fields again
-    setBuyerCommFieldsReadonly(true);
-    document.getElementById('commBuyerResubmitBtn').classList.add('hidden');
-    document.getElementById('commBuyerEditBtn').classList.remove('hidden');
-
-    // Hide rejection note if visible
-    document.getElementById('commBuyerRejectionNote').classList.add('hidden');
-
-    showToast('Commission request resubmitted');
-    addBuyerHistoryEntry('Commission Request Resubmitted', 'Corrections made and resubmitted for broker review.', 'fa-redo', 'blue');
+    return submitBuyerCommissionRequest();
 }
 
-function checkBuyerCommStatus() {
-    // Production: no URL-param-driven state
-    var stored = JSON.parse(sessionStorage.getItem('buyerCommRequest') || '{}');
-    var commStatus = stored.status || null;
-    if (!commStatus) return;
-
-    // If deal isn't Sold yet, force it so commission tab opens
-    var dealStatus = (document.getElementById('buyerDealStatus') || {}).value;
-    if (dealStatus !== 'Sold' && dealStatus !== 'SoldThruUs') {
-        var sel = document.getElementById('buyerDealStatus');
-        if (sel) sel.value = 'Sold';
-        updateBuyerStatusFields();
+function showBuyerSavedDeal(id, status) {
+    if (!/^[1-9]\d{0,18}$/.test(String(id))) return;
+    buyerVerifiedRequestStatus = status === 'draft' ? '' : status;
+    var formStage = (document.getElementById('buyerDealStatus') || {}).value || '';
+    refreshBuyerCommissionAccess(formStage === 'Sold' || formStage === 'SoldThruUs');
+    var context = document.getElementById('buyerSavedDealContext');
+    var link = document.getElementById('buyerSavedDealLink');
+    var label = document.getElementById('buyerSavedDealStatus');
+    var badge = document.getElementById('buyerDraftBadge');
+    if (context && link && label) {
+        label.textContent = 'Saved deal #' + id + ' · ' + status;
+        link.href = '/crm/dashboard.html#/ops/deals/record/' + id;
+        context.classList.remove('hidden');
     }
+    if (badge) badge.textContent = String(status).toUpperCase();
+    var locked = status === 'approved' || status === 'closed' || status === 'submitted';
+    setBuyerCommFieldsReadonly(locked);
+    var submit = document.getElementById('commBuyerSubmitBtn');
+    var edit = document.getElementById('commBuyerEditBtn');
+    var resubmit = document.getElementById('commBuyerResubmitBtn');
+    if (submit) submit.classList.toggle('hidden', locked || status === 'rejected');
+    if (edit) edit.classList.toggle('hidden', status !== 'submitted' && status !== 'rejected');
+    if (resubmit) resubmit.classList.add('hidden');
+}
 
-    // Map status to stepper step
-    var stepMap = { 'Draft': 1, 'Submitted': 2, 'UnderReview': 3, 'Approved': 4, 'Paid': 5, 'Rejected': 3 };
-    var step = stepMap[commStatus] || 1;
-
-    // Navigate to commission tab
-    setTimeout(function() {
-        showBuyerMainTab(7);
-
-        updateBuyerCommStepper(step);
-        document.getElementById('commBuyerStatusDetails').classList.remove('hidden');
-
-        // Populate status details from URL params or stored data
-        var stored = JSON.parse(sessionStorage.getItem('buyerCommRequest') || '{}');
-        if (stored.submittedDate) document.getElementById('commBuyerSubmitDate').textContent = stored.submittedDate;
-
-        var reviewer = (step >= 3 ? 'Broker' : '--');
-        document.getElementById('commBuyerReviewer').textContent = reviewer;
-
-        if (step >= 3) document.getElementById('commBuyerReviewDate').textContent = stored.reviewDate || new Date().toLocaleDateString();
-        if (step >= 5) document.getElementById('commBuyerPaymentDate').textContent = stored.paymentDate || new Date().toLocaleDateString();
-
-        // Handle rejection
-        if (commStatus === 'Rejected') {
-            document.getElementById('commBuyerRejectionNote').classList.remove('hidden');
-            document.getElementById('commBuyerRejectionReason').textContent = stored.reason || 'Commission percentage exceeds agreement terms. Please verify and resubmit.';
-            // Show edit button for correction
-            document.getElementById('commBuyerSubmitBtn').classList.add('hidden');
-            document.getElementById('commBuyerEditBtn').classList.remove('hidden');
-            // Mark step 3 as red for rejection
-            var step3 = document.getElementById('commBuyerStep3');
-            if (step3) {
-                step3.querySelector('div').className = 'w-8 h-8 rounded-full bg-red-500 text-white flex items-center justify-center text-xs font-bold';
-                step3.querySelector('p').className = 'text-[10px] font-semibold text-red-700 mt-1 text-center';
-                step3.querySelector('p').textContent = 'Rejected';
-            }
-        } else if (step >= 2) {
-            // Lock fields and swap buttons
-            setBuyerCommFieldsReadonly(true);
-            document.getElementById('commBuyerSubmitBtn').classList.add('hidden');
-            if (step < 5) document.getElementById('commBuyerEditBtn').classList.remove('hidden');
+// Read the existing Deal after auth. A local status is not review/payment evidence,
+// and submitted does not mean the property has been sold/rented.
+function checkBuyerCommStatus() {
+    if (typeof MallanAPI === 'undefined' || !MallanAPI.user) return;
+    var stored;
+    try { stored = JSON.parse(sessionStorage.getItem('buyerDealRecord') || '{}'); } catch (e) { return; }
+    if (stored.pendingCreate) {
+        showToast('Previous save result is unknown. Review Deals & Progress before starting a new request.', 'warning'); return;
+    }
+    if (!stored.dbId || !stored.context) return;
+    return MallanAPI.deals.get(stored.dbId).then(function (deal) {
+        if (!deal || String(deal.id) !== String(stored.dbId) || String(deal.agent_id) !== String(MallanAPI.user.id) ||
+            deal.representation_code !== 'buyer' || deal.property_address !== stored.context.property_address) {
+            throw new Error('Saved deal does not match this form.');
         }
+        // Restore only verified address and same-tab client context; no other
+        // form inputs are reconstructed or treated as persisted.
+        var addr = document.getElementById('buyerStreetAddress');
+        var unit = document.getElementById('buyerUnitNumber');
+        var client = document.getElementById('buyerClientName');
+        if (addr && client && !addr.value && !client.value && (!unit || !unit.value)) {
+            addr.value = stored.context.street_address || deal.property_address;
+            if (unit && stored.context.street_address) unit.value = stored.context.unit_number || '';
+            client.value = stored.context.client_name || '';
+            var addressDisplay = document.getElementById('buyerAddressDisplay');
+            var unitDisplay = document.getElementById('buyerUnitDisplay');
+            if (addressDisplay) addressDisplay.textContent = addr.value;
+            if (unitDisplay) unitDisplay.textContent = unit && unit.value || '--';
 
-        if (step === 5) {
-            // Fully paid — no edit
-            document.getElementById('commBuyerEditBtn').classList.add('hidden');
-            document.getElementById('commBuyerResubmitBtn').classList.add('hidden');
+            var restore = function(id, value) {
+                var field = document.getElementById(id);
+                if (field) field.value = value == null ? '' : String(value);
+            };
+            var localDate = function(value) {
+                if (!value) return '';
+                var d = new Date(value);
+                if (Number.isNaN(d.getTime())) return '';
+                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            };
+            restore('commBuyerName', stored.context.client_name);
+            restore('buyerContractDate', localDate(deal.contract_signed));
+            restore('buyerCloseDate', localDate(deal.contract_closed));
+            restore('commBuyerFinalPrice', deal.price_usd);
+            restore('commBuyerAgentSplitPct', deal.split_percent);
+            // No persisted cooperating-side percentage or original rent-fee
+            // basis exists. Never substitute the worksheet's default values.
+            restore('commBuyerOurSidePct', '');
+            restore('commBuyerTotalPct', deal.commission_rate_percent);
+            restore('commBuyerClosingDate', localDate(deal.contract_closed));
+            showToast('Saved deal loaded. Recorded fields restored; verify all unsupported worksheet terms before editing.', 'info');
         }
-    }, 200);
+        showBuyerSavedDeal(deal.id, deal.status);
+    }).catch(function (err) {
+        showToast('Saved deal could not be verified: ' + (err.message || 'Unknown error'), 'warning');
+    });
 }
 
 function addBuyerHistoryEntry(title, detail, icon, color) {
@@ -1946,24 +1807,27 @@ function manualSaveDraft(type) {
 //   6. The separate, in-tab `submitBuyerCommissionRequest()` (which
 //      already wires to the backend for the Commission tab) is
 //      untouched.
-function submitBuyerDeal(asDraft) {
+var buyerDealSaving = false;
+function submitBuyerDeal(asDraft, commissionRequest) {
     var status = (document.getElementById('buyerDealStatus') || {}).value;
     var addr = (document.getElementById('buyerStreetAddress') || {}).value;
     var client = (document.getElementById('buyerClientName') || {}).value;
     if (!addr) { alert('Please search for a listing or enter a property address.'); return; }
     if (!client) { alert('Please enter the buyer client name.'); showBuyerMainTab(3); return; }
 
-    var buttons = document.querySelectorAll('button[onclick="submitBuyerDeal()"]');
+    var buttons = document.querySelectorAll('button[onclick="submitBuyerDeal()"], button[onclick^="manualSaveDraft("], #commBuyerSubmitBtn, #commBuyerResubmitBtn, #commBuyerEditBtn');
     var anyInFlight = false;
     buttons.forEach(function(b) { if (b.dataset && b.dataset.submitting === 'true') anyInFlight = true; });
-    if (anyInFlight) return; // double-submit guard
+    if (anyInFlight || buyerDealSaving) return; // one guard for both entry points
+    buyerDealSaving = true;
     buttons.forEach(function(b) { b.dataset.submitting = 'true'; b.disabled = true; });
 
     function release() {
+        buyerDealSaving = false;
         buttons.forEach(function(b) { b.dataset.submitting = 'false'; b.disabled = false; });
     }
 
-    if (typeof MallanAPI === 'undefined' || !MallanAPI.deals || typeof MallanAPI.deals.create !== 'function') {
+    if (typeof MallanAPI === 'undefined' || !MallanAPI.user || !MallanAPI.deals || typeof MallanAPI.deals.create !== 'function') {
         showToast('Cannot submit: CRM API client unavailable. Reload the page and try again.', 'error');
         release();
         return;
@@ -1974,27 +1838,29 @@ function submitBuyerDeal(asDraft) {
     var propertyAddress = unit ? (addr + ', Unit ' + unit) : addr;
 
     // Prefer the most-recent priced field: sold > offer > list.
-    var priceRaw = val('buyerSoldPrice') || val('buyerOfferPrice') || val('buyerListPrice');
+    var priceRaw = commissionRequest === true ? val('commBuyerFinalPrice') : (val('buyerSoldPrice') || val('buyerOfferPrice') || val('buyerListPrice'));
     var priceUsd = parseFloat(priceRaw) || null;
 
-    // Commission tab fields — populated only once the agent fills the
-    // Commission tab. Best-effort capture for the header submit; the
-    // Commission tab has its own canonical submit handler.
-    var commTotalPct = parseFloat(val('commBuyerTotalPct')) || null;
-    var ourSidePct = parseFloat(val('commBuyerOurSidePct')) || null;
-    var agentSplitPct = parseFloat(val('commBuyerAgentSplitPct')) || null;
+    // The header and commission section use this same persistence routine.
+    var numeric = function (v) { return v !== '' && Number.isFinite(Number(v)) ? Number(v) : null; };
+    var commTotalPct = numeric(val('commBuyerTotalPct'));
+    var ourSidePct = numeric(val('commBuyerOurSidePct'));
+    var agentSplitPct = numeric(val('commBuyerAgentSplitPct'));
+    if (commissionRequest === true && (!(priceUsd > 0) || [commTotalPct, ourSidePct, agentSplitPct].some(function (n) { return n === null || n < 0 || n > 100; }))) {
+        showToast('Enter valid price and commission terms before submitting.', 'error'); release(); return;
+    }
 
-    var grossUsd = (priceUsd && commTotalPct) ? priceUsd * (commTotalPct / 100) : null;
+    var grossUsd = (priceUsd && commTotalPct !== null) ? priceUsd * (commTotalPct / 100) : null;
     var agentFeeUsd = null;
     var companyFeeUsd = null;
-    if (grossUsd && ourSidePct !== null && agentSplitPct !== null) {
+    if (grossUsd !== null && ourSidePct !== null && agentSplitPct !== null) {
         var ourSideAmt = grossUsd * (ourSidePct / 100);
         agentFeeUsd = ourSideAmt * (agentSplitPct / 100);
         companyFeeUsd = ourSideAmt - agentFeeUsd;
     }
 
     var contractDate = val('buyerContractDate');
-    var closeDate = val('buyerCloseDate');
+    var closeDate = commissionRequest === true ? val('commBuyerClosingDate') : val('buyerCloseDate');
 
     var payload = {
         representation_code: 'buyer',
@@ -2016,63 +1882,103 @@ function submitBuyerDeal(asDraft) {
         catch (e) { /* ignore unparseable date */ }
     }
 
-    // PR-CRM.1b (2026-05-24) — context-scoped upsert. The pre-fix logic
-    // PATCHed whenever sessionStorage had a dbId, which Codex P1 on
-    // PR #146 commit f90b9e47 (this file, line 1969) flagged as
-    // unsafe: in normal tab reuse, or after an agent logs out and
-    // another logs in (sessionStorage persists across same tab), or
-    // when the same agent starts a different deal in the same tab,
-    // the stale dbId would silently overwrite the prior deal or
-    // 403 the submission. We now require the stored record's context
-    // (representation_code + property_address + client_name) to match
-    // the current form context before deciding to PATCH; otherwise we
-    // fall through to POST and overwrite the stored record.
-    // sessionStorage is also cleared at logout in
-    // public/crm/js/core/api-client.js logout() so cross-agent reuse
-    // on the same tab cannot reach this code path with a foreign id.
+    // Both form submissions use this exact saved Deal pointer. A context
+    // mismatch or unresolved prior save is not authorization to POST again.
     var currentContext = {
         representation_code: 'buyer',
         property_address: propertyAddress,
-        client_name: client
+        client_name: client,
+        street_address: addr,
+        unit_number: unit
     };
-    var stored = {};
-    try { stored = JSON.parse(sessionStorage.getItem('buyerDealRecord') || '{}'); } catch (e) { stored = {}; }
+    var stored = {}, legacy = {};
+    try {
+        stored = JSON.parse(sessionStorage.getItem('buyerDealRecord') || '{}');
+        legacy = JSON.parse(sessionStorage.getItem('buyerCommRequest') || '{}');
+    } catch (e) {
+        showToast('Cannot verify the previous save. Review Deals & Progress.', 'error'); release(); return;
+    }
     var canPatch = !!(stored.dbId && stored.context
         && stored.context.representation_code === currentContext.representation_code
         && stored.context.property_address === currentContext.property_address
         && stored.context.client_name === currentContext.client_name);
     var existingId = canPatch ? stored.dbId : null;
-
-    var promise = existingId
-        ? MallanAPI.deals.update(existingId, payload)
-        : MallanAPI.deals.create(payload);
-
-    promise.then(function(data) {
-        var dealId = (data && data.id) || existingId || null;
-        // When context mismatched, ignore stored.status — it belonged
-        // to a different deal. Only inherit prior status on real PATCH.
-        var dealStatus = (data && data.status) || (canPatch ? stored.status : null) || 'draft';
+    if (stored.pendingCreate || ((legacy.status || legacy.dbId) && (!legacy.dbId || String(legacy.dbId) !== String(stored.dbId || ''))) || (stored.dbId && !canPatch)) {
+        showToast('A saved or unconfirmed deal already exists in this tab. Review it in Deals & Progress; use New deal only for a different transaction.', 'warning');
+        release(); return;
+    }
+    var ownerId = String(MallanAPI.user.id);
+    if (!ownerId || ownerId === 'undefined' || (stored.ownerId && stored.ownerId !== ownerId)) {
+        showToast('Current user does not match the saved deal.', 'error'); release(); return;
+    }
+    // A 5xx/network failure can occur AFTER the server commits. Write an
+    // unknown-outcome guard before the POST; never retry an uncertain create.
+    if (!existingId) {
         try {
-            sessionStorage.setItem('buyerDealRecord', JSON.stringify({
-                dbId: dealId,
-                status: dealStatus,
-                updatedAt: new Date().toISOString(),
-                context: currentContext
-            }));
-        } catch (e) { /* sessionStorage may be unavailable in some contexts */ }
-        // Say what the server did, not a presumed state: the create route answers with the deal's status.
-        var label = (existingId ? 'Buyer deal updated' : 'Buyer deal saved') + ' · status ' + dealStatus;
-        showToast(label + (dealId ? ' (#' + dealId + ')' : ''), 'success');
-        if (typeof addBuyerHistoryEntry === 'function') {
-            addBuyerHistoryEntry(label, 'Deal id ' + (dealId || '?') + ' · status ' + dealStatus, 'fa-save', 'green');
+            sessionStorage.setItem('buyerDealRecord', JSON.stringify({ pendingCreate: true, context: currentContext, ownerId: ownerId }));
+        } catch (e) {
+            showToast('Cannot preserve the save reference. No new deal was submitted.', 'error'); release(); return;
         }
-        release();
+    }
+    var verified = existingId ? MallanAPI.deals.get(existingId).then(function (deal) {
+        if (!deal || String(deal.id) !== String(existingId) || String(deal.agent_id) !== ownerId ||
+            deal.representation_code !== currentContext.representation_code || deal.property_address !== stored.context.property_address) {
+            throw new Error('Saved deal identity or ownership does not match.');
+        }
+        if (deal.status === 'approved' || deal.status === 'closed') throw new Error('Approved or closed requests are not editable.');
+        if (deal.status === 'submitted' && commissionRequest !== true) throw new Error('This request is already submitted. Use Edit Request in the commission section for corrections.');
+        if ((asDraft === true && deal.status !== 'draft') || deal.status === 'rejected') delete payload.status;
+        return deal;
+    }) : Promise.resolve(null);
+    return verified.then(function (prior) {
+        var promise = existingId
+            ? MallanAPI.deals.update(existingId, payload)
+            : MallanAPI.deals.create(payload);
+        return promise.then(function(data) {
+            if (!data || !/^[1-9]\d{0,18}$/.test(String(data.id)) ||
+                (existingId && String(data.id) !== String(existingId)) ||
+                ['draft','submitted','rejected','approved','closed'].indexOf(data.status) < 0) {
+                throw new Error('Server did not confirm the saved Deal id and status.');
+            }
+            // Retain the real id even if a later resubmission fails.
+            sessionStorage.setItem('buyerDealRecord', JSON.stringify({
+                dbId: data.id, status: data.status, updatedAt: new Date().toISOString(),
+                context: currentContext, ownerId: ownerId
+            }));
+            if (legacy.dbId && String(legacy.dbId) === String(data.id)) sessionStorage.removeItem('buyerCommRequest');
+            if (prior && prior.status === 'rejected' && asDraft !== true && data.status === 'rejected') {
+                return MallanAPI.deals.updateStatus(data.id, 'submitted').then(function(result) {
+                    if (!result || String(result.id) !== String(data.id) || result.status !== 'submitted') throw new Error('Server did not confirm resubmission.');
+                    return result;
+                });
+            }
+            return data;
+        });
+    }).then(function(data) {
+        var dealId = data.id;
+        var dealStatus = (data && data.status);
+        sessionStorage.setItem('buyerDealRecord', JSON.stringify({
+            dbId: dealId, status: dealStatus, updatedAt: new Date().toISOString(),
+            context: currentContext, ownerId: ownerId
+        }));
+        showBuyerSavedDeal(dealId, dealStatus);
+        var label = (existingId ? 'Buyer deal updated' : 'Buyer deal saved') + ' · status ' + dealStatus;
+        showToast(label + ' (#' + dealId + ')', 'success');
+        if (typeof addBuyerHistoryEntry === 'function') {
+            addBuyerHistoryEntry(label, 'Deal id ' + dealId + ' · status ' + dealStatus, 'fa-save', 'green');
+        }
     }).catch(function(err) {
         console.error('[BuyerDeal] submit failed:', err);
-        var msg = (err && err.message) ? err.message : 'unknown error';
-        showToast('Submit failed: ' + msg + '. Nothing was saved.', 'error');
-        release();
-    });
+        // An explicit 4xx refusal permits retry; 5xx/network/invalid response
+        // leaves the guard in place to prevent a blind duplicate create.
+        if (!existingId && err && Number(err.status) >= 400 && Number(err.status) < 500) {
+            try {
+                var current = JSON.parse(sessionStorage.getItem('buyerDealRecord') || '{}');
+                if (current.pendingCreate) sessionStorage.removeItem('buyerDealRecord');
+            } catch (e) { /* keep guard */ }
+        }
+        showToast('Save failed or status not confirmed: ' + (err && err.message || 'Unknown error') + '. Review Deals & Progress before retrying.', 'error');
+    }).finally(release);
 }
 
 // ══════════════════════════════════════════════════════
@@ -2086,7 +1992,6 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('buyerHistoryCreateDate').textContent = new Date().toLocaleString();
     document.getElementById('buyerLastUpdated').textContent = today;
     // Check if agent is returning to view commission status
-    checkBuyerCommStatus();
     console.log('Buyer Deal Form initialized.');
 });
 </script>

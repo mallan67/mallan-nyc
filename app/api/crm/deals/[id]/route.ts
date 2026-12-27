@@ -50,6 +50,12 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: "Access denied" }, { status: 403 });
   }
 
+  // Approved internal compensation cannot be silently rewritten. An audited
+  // adjustment workflow is separate from this editable request path.
+  if (deal.status === "approved" || deal.status === "closed") {
+    return NextResponse.json({ error: "Approved or closed deals cannot be edited through the request form" }, { status: 409 });
+  }
+
   const { data, error } = await parseBody(req, updateDealSchema);
   if (error) return error;
 
@@ -77,11 +83,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
   }
 
   try {
-    const numericId = parseInt(id);
-    if (isNaN(numericId)) {
-      return NextResponse.json({ error: "Invalid deal ID" }, { status: 400 });
-    }
-    const updated = await updateDeal(BigInt(numericId), update);
+    const updated = await updateDeal(BigInt(id), update, deal.status);
 
     await logAuditEvent(
       "update",
@@ -98,6 +100,9 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
       updated_fields: Object.keys(update),
     });
   } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "P2025") {
+      return NextResponse.json({ error: "Deal status changed. Reload before editing." }, { status: 409 });
+    }
     console.error("[CRM:Deals] PATCH error:", err);
     return NextResponse.json({ error: "Failed to update deal" }, { status: 500 });
   }

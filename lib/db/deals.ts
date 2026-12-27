@@ -5,6 +5,11 @@ const DEAL_INCLUDE = {
   agent: {
     select: { id: true, full_name: true, email: true },
   },
+  // Only the factual payment fields already visible to this deal's authorized reader.
+  commission_payments: {
+    select: { id: true, payment_type: true, amount: true, status: true, date: true },
+    orderBy: { id: "asc" },
+  },
 } as const;
 
 /**
@@ -15,21 +20,25 @@ export async function findDeals(opts: {
   userId: bigint;
   role: string;
   status?: string | null;
+  // A broker may narrow the same canonical list to a producer. An agent never widens it.
+  agentId?: bigint;
   limit?: number;
   offset?: number;
 }) {
-  const { userId, role, status, limit = 50, offset = 0 } = opts;
+  const { userId, role, status, agentId, limit = 50, offset = 0 } = opts;
   const where: Record<string, unknown> = {};
 
   if (role !== "BROKER") {
     where.agent_id = userId;
+  } else if (agentId !== undefined) {
+    where.agent_id = agentId;
   }
   if (status) where.status = status;
 
   const [deals, total] = await Promise.all([
     prisma.deal.findMany({
       where,
-      orderBy: { updated_at: "desc" },
+      orderBy: [{ updated_at: "desc" }, { id: "desc" }],
       take: Math.min(limit, 200),
       skip: offset,
       include: DEAL_INCLUDE,
@@ -49,11 +58,12 @@ export async function findDeals(opts: {
  * Find a single deal by ID. Returns serialized deal or null.
  */
 export async function findDealById(id: string) {
-  const numericId = parseInt(id);
-  if (isNaN(numericId)) return null;
+  if (!/^[1-9]\d{0,18}$/.test(id)) return null;
+  const numericId = BigInt(id);
+  if (numericId > 9223372036854775807n) return null;
 
   const deal = await prisma.deal.findUnique({
-    where: { id: BigInt(numericId) },
+    where: { id: numericId },
     include: DEAL_INCLUDE,
   });
 
@@ -91,10 +101,12 @@ export async function createDeal(data: {
  */
 export async function updateDeal(
   id: bigint,
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  expectedStatus?: string
 ) {
   const updated = await prisma.deal.update({
-    where: { id },
+    // Do not overwrite a request a broker approved after the caller loaded it.
+    where: { id, ...(expectedStatus !== undefined ? { status: expectedStatus } : {}) },
     data,
   });
   return serializeBigInts(updated);

@@ -15,10 +15,17 @@ export async function GET(req: NextRequest) {
     const { searchParams } = req.nextUrl;
     const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "50") || 50, 1), 200);
     const offset = Math.max(parseInt(searchParams.get("offset") || "0") || 0, 0);
+    const agentId = searchParams.get("agent_id");
+    if (agentId !== null && (!/^[1-9]\d{0,18}$/.test(agentId) || BigInt(agentId) > 9223372036854775807n)) {
+      return NextResponse.json({ error: "Invalid agent_id" }, { status: 400 });
+    }
+    // The optional request filter can only narrow a broker's scope; the DB helper
+    // enforces the authenticated owner for every non-broker.
     const result = await findDeals({
       userId: auth.userId,
       role: auth.role,
       status: searchParams.get("status"),
+      ...(auth.role === "BROKER" && agentId !== null ? { agentId: BigInt(agentId) } : {}),
       limit,
       offset,
     });

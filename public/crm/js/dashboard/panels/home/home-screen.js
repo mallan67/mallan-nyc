@@ -17,7 +17,7 @@ var HomeScreen = (function () {
       MallanAPI._fetch('/api/crm/rentals/landlords').catch(function () { return { landlords: [] }; }),
       MallanAPI._fetch('/api/crm/rentals/tenants').catch(function () { return { tenants: [] }; }),
       MallanAPI._fetch('/api/crm/rentals/prospects').catch(function () { return { prospects: [] }; }),
-      MallanAPI.deals.list({ limit: 200 }).catch(function () { return { deals: [] }; }),
+      Panels.ownDeals({ limit: 50 }).catch(function () { return { deals: [], unavailable: true }; }),
       // Broker only: unassigned self-signup leads
       isBroker
         ? MallanAPI._fetch('/api/crm/unassigned-leads').catch(function () { return { leads: [], agents: [] }; })
@@ -52,7 +52,6 @@ var HomeScreen = (function () {
       if (!d) return true;
       return (Date.now() - new Date(d).getTime()) > 7 * 86400000; // 7 days
     }).length;
-    var pendingOffers = deals.filter(function (d) { return d.status === 'submitted' || d.status === 'pending'; }).length;
 
     // Calculate counts for Rentals card
     var now = Date.now();
@@ -88,7 +87,6 @@ var HomeScreen = (function () {
     html += _statRow('fa-exclamation-circle', 'text-red-500', 'Sellers needing response', sellersNeedingResponse, sellersNeedingResponse > 0 ? 'text-red-600 font-bold' : '');
     html += _statRow('fa-eye', 'text-blue-500', 'Buyers who viewed listings today', buyersViewedToday, buyersViewedToday > 0 ? 'text-blue-600 font-bold' : '');
     html += _statRow('fa-moon', 'text-gray-400', 'Quiet buyers (no login 7d+)', quietBuyers, quietBuyers > 5 ? 'text-amber-600 font-bold' : '');
-    html += _statRow('fa-gavel', 'text-green-500', 'Pending offers', pendingOffers, pendingOffers > 0 ? 'text-green-600 font-bold' : '');
     html += _statRow('fa-users', 'text-gray-500', 'Total sellers', sellers.length, '');
     html += _statRow('fa-user-tag', 'text-gray-500', 'Total buyers', buyers.length, '');
 
@@ -114,6 +112,11 @@ var HomeScreen = (function () {
 
     html += '</div></div>';
     html += '</div>';
+
+    // Actual work on the producer's own deal requests. They are not offers.
+    html += '<div class="max-w-5xl mx-auto mt-6 card"><div class="card-header"><h3 class="text-sm font-bold">Deal progress</h3>' +
+      '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/ops/deals/agent/' + encodeURIComponent(String(Store.getEffectiveAgentId() || '')) + '\')">Open my deals</button></div>' +
+      '<div class="card-body">' + Panels.dealProgressSummary(results[5].unavailable ? null : deals, false, results[5].total) + '</div></div>';
 
     // BROKER ONLY: Unassigned Leads Card
     if (isBroker && unassignedLeads.length > 0) {
