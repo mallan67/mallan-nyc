@@ -26,6 +26,9 @@ import { genericCrmEmail } from "@/lib/email/templates";
 import { escapeHtml } from "@/lib/sanitize";
 import type { Prisma } from "@prisma/client";
 import { assertLeadIdsAccess } from "@/lib/crm/access";
+import { listingCapabilities } from "@/lib/auth/listing-capabilities";
+import { loadSellerReport } from "@/lib/seller-report/load-report";
+import { ownerReportPreview } from "@/lib/seller-report/owner-summary";
 
 export type SendState =
   | "delivered_to_provider"
@@ -70,17 +73,17 @@ export async function POST(req: NextRequest) {
   }
 
   const type = (body.type as string) || "email"; // email | reply | sms | eblast | campaign
-  const subject = body.subject as string;
-  const bodyText = body.body as string;
+  let subject = body.subject as string;
+  let bodyText = body.body as string;
   const clientIds = body.client_ids as string[] | undefined;
   const cc = body.cc as string | undefined;
   const threadId = body.thread_id as string | undefined;
   const listingId = body.listing_id as string | undefined;
 
-  if (!bodyText) {
+  if (!bodyText && type !== "owner_report") {
     return NextResponse.json({ error: "body is required" }, { status: 400 });
   }
-  if (!clientIds || clientIds.length === 0) {
+  if (!Array.isArray(clientIds) || clientIds.length === 0) {
     return NextResponse.json({ error: "client_ids[] is required" }, { status: 400 });
   }
   if (clientIds.length > MAX_RECIPIENTS) {
@@ -90,6 +93,31 @@ export async function POST(req: NextRequest) {
   if (access.response) return access.response;
 
   const kind = sendKind(type, clientIds.length);
+  let reviewedReport: ReturnType<typeof ownerReportPreview> | null = null;
+  if (type === "owner_report") {
+    if (!listingId || clientIds.length !== 1 || cc || typeof body.report_as_of !== "string" || typeof body.report_review_key !== "string") {
+      return NextResponse.json({ error: "Review the listing's owner report and send only to the linked owner (no CC)" }, { status: 400 });
+    }
+    const asOf = new Date(body.report_as_of);
+    if (!Number.isFinite(asOf.getTime()) || Math.abs(Date.now() - asOf.getTime()) > 15 * 60 * 1000) {
+      return NextResponse.json({ error: "Owner report preview expired. Refresh the report." }, { status: 409 });
+    }
+    const listing = await prisma.listing.findUnique({ where: { listing_id: listingId } });
+    if (!listing || !listingCapabilities(auth, listing).mayViewSellerReport || !listing.owner_client_id || String(listing.owner_client_id) !== String(clientIds[0])) {
+      return NextResponse.json({ error: "Report must belong to the authorized listing's current linked owner" }, { status: 403 });
+    }
+    const owner = await prisma.lead.findUnique({ where: { id: listing.owner_client_id },
+      select: { id: true, first_name: true, last_name: true, email: true } });
+    if (!owner?.email) return NextResponse.json({ error: "The linked owner has no email on file" }, { status: 400 });
+    reviewedReport = ownerReportPreview(await loadSellerReport(listing, asOf), {
+      id: String(owner.id), name: [owner.first_name, owner.last_name].filter(Boolean).join(" "), email: owner.email,
+    }, String(auth.userId));
+    if (reviewedReport.review_key !== body.report_review_key) {
+      return NextResponse.json({ error: "The listing, activity or owner changed. Refresh and review the report." }, { status: 409 });
+    }
+    subject = reviewedReport.subject;
+    bodyText = reviewedReport.body;
+  }
 
   // Resolve agent name
   const agent = await prisma.agent.findUnique({
@@ -107,6 +135,26 @@ export async function POST(req: NextRequest) {
     select: { id: true, first_name: true, last_name: true, email: true, phone: true, consent_captured_at: true },
   });
 
+  if (reviewedReport) {
+    const snapshot = reviewedReport;
+    if (clients.length !== 1 || clients[0].email !== snapshot.recipient?.email) {
+      return NextResponse.json({ error: "The owner email changed. Refresh the report." }, { status: 409 });
+    }
+    const key = snapshot.review_key!;
+    const reserved = await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+      const previous = await tx.auditEvent.findFirst({ where: { action: "email:owner_report_started",
+        entity_type: "lead", entity_id: clientIds[0], changes: { path: ["review_key"], equals: key } }, select: { id: true } });
+      if (previous) return false;
+      await tx.auditEvent.create({ data: {
+        action: "email:owner_report_started", entity_type: "lead", entity_id: clientIds[0],
+        user_type: auth.userType, user_id: auth.userId, changes: snapshot as unknown as Prisma.InputJsonValue,
+      } });
+      return true;
+    });
+    if (!reserved) return NextResponse.json({ error: "This reviewed report has already started sending. Check communication activity before retrying." }, { status: 409 });
+  }
+
   const now = new Date();
   const results: SendResult[] = [];
   const nameOf = (c: { first_name: string | null; last_name: string | null }) =>
@@ -120,7 +168,7 @@ export async function POST(req: NextRequest) {
         entity_id: clientId,
         user_type: auth.userType,
         user_id: auth.userId,
-        changes: { ...changes, kind, type, thread_id: threadId ?? null, listing_id: listingId ?? null } as Prisma.InputJsonValue,
+        changes: { ...changes, kind, type, thread_id: threadId ?? null, listing_id: listingId ?? null, ...(reviewedReport ? { review_key: reviewedReport.review_key, report_snapshot: reviewedReport } : {}) } as Prisma.InputJsonValue,
       },
     });
   };
@@ -167,8 +215,8 @@ export async function POST(req: NextRequest) {
   } else {
     // Email: personal compose → the agent's own address; bulk → the listings@ mailbox
     const channel = kind === "bulk" ? ("listings" as const) : ("agent" as const);
-    const html = genericCrmEmail(escapeHtml(bodyText), escapeHtml(agentName));
-    const emailSubject = escapeHtml(subject || "Message from Mallan Real Estate");
+    const html = reviewedReport ? genericCrmEmail(bodyText, agentName) : genericCrmEmail(escapeHtml(bodyText), escapeHtml(agentName));
+    const emailSubject = reviewedReport ? subject : escapeHtml(subject || "Message from Mallan Real Estate");
 
     for (const client of clients) {
       const id = client.id.toString();

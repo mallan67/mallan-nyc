@@ -9,6 +9,8 @@ export async function GET(req: NextRequest) {
 
   const where: Record<string, unknown> = {
     listing_type: "rent",
+    listing_id: { startsWith: "RL-" },
+    mls_id: null,
   };
 
   if (auth.role !== "BROKER") {
@@ -20,6 +22,7 @@ export async function GET(req: NextRequest) {
     orderBy: { updated_at: "desc" },
     take: 200,
     include: {
+      owner_client: { select: { id: true, agent_id: true, first_name: true, last_name: true } },
       _count: {
         select: {
           showings: true,
@@ -28,19 +31,8 @@ export async function GET(req: NextRequest) {
     },
   });
 
-  // Look up landlord names
-  const listingIds = listings.map((l) => l.listing_id);
-  const landlordLeads = listingIds.length > 0
-    ? await prisma.lead.findMany({
-        where: { active_rental_listing_id: { in: listingIds } },
-        select: { active_rental_listing_id: true, first_name: true, last_name: true },
-      })
-    : [];
-  const landlordMap = new Map(
-    landlordLeads.map((l) => [l.active_rental_listing_id!, `${l.first_name} ${l.last_name}`.trim()])
-  );
-
-  const enriched = listings.map((l) => {
+  const enriched = listings.map(({ owner_client, ...l }) => {
+    const owner = owner_client && (auth.role === "BROKER" || owner_client.agent_id === auth.userId) ? owner_client : null;
     const addr = typeof l.address === "object" && l.address !== null
       ? (l.address as Record<string, string>).UnparsedAddress || (l.address as Record<string, string>).full || ""
       : String(l.address || "");
@@ -52,8 +44,9 @@ export async function GET(req: NextRequest) {
       agent_id: l.agent_id ? String(l.agent_id) : null,
       address: addr,
       showings_count: l._count?.showings || 0,
-      applications_count: 0, // TODO: wire when Application model exists
-      landlord_name: landlordMap.get(l.listing_id) || "",
+      applications_count: null, // No application record source; never present a fabricated zero.
+      landlord_name: owner ? `${owner.first_name} ${owner.last_name}`.trim() : "",
+      owner_client_id: l.owner_client_id?.toString() ?? null,
     };
   });
 

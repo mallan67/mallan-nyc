@@ -27,6 +27,8 @@ export async function GET(req: NextRequest) {
     where.agent_id = auth.userId;
   }
 
+  const listingId = searchParams.get("listing_id");
+  if (listingId) where.listing = { listing_id: listingId };
   const showingType = searchParams.get("type");
   if (status) where.status = status;
   if (showingType) where.type = showingType;

@@ -1586,6 +1586,8 @@ body { font-family: Manrope, sans-serif; }
             <select id="saleOwnerClientId" class="field-input max-w-md" data-concept-disposition="mallan-internal" data-concept-disposition="mallan-internal" title="Mallan-internal: the owner (seller) relationship — a CRM client, not a Cotality field">
                 <option value="">— No owner linked —</option>
             </select>
+            <button type="button" class="field-input w-auto mt-2 text-xs" onclick="var q=prompt('Find an existing CRM client by name or email'); if(q!==null) _saleLoadOwnerPicker(q.trim());">Find existing client</button>
+            <span id="saleOwnerLookupStatus" class="text-xs text-gray-500 ml-2" aria-live="polite"></span>
         </div>
 
         <!-- Co-Listing Agent Section -->
@@ -10764,12 +10766,16 @@ function _restoreSaleNeighborhoodSelect(value, boroughHint) {
 
 // ── Owner (Seller) picker — the CRM client this listing belongs to: Listing.owner_client_id → Lead (relation ListingOwner). Mallan-internal, never sent to Cotality. ──
 // The list is the CRM's clients (GET /api/crm/clients, the signed-in user's own); the stored owner is kept selected even before the list arrives, or when it is not in it.
-function _saleLoadOwnerPicker() {
+function _saleLoadOwnerPicker(search) {
     var sel = document.getElementById('saleOwnerClientId');
     if (!sel || typeof MallanAPI === 'undefined' || !MallanAPI.clients || typeof MallanAPI.clients.list !== 'function') return;
-    MallanAPI.clients.list({ limit: 200 }).then(function (res) {
+    var seq = String(Number(sel.dataset.lookupSeq || 0) + 1); sel.dataset.lookupSeq = seq;
+    var status = document.getElementById('saleOwnerLookupStatus');
+    if (status) status.textContent = 'Loading existing clients…';
+    MallanAPI.clients.list({ limit: 200, search: typeof search === 'string' ? search : '' }).then(function (res) {
+        if (sel.dataset.lookupSeq !== seq) return;
         var clients = (res && (res.clients || res.data || res.items)) || (Array.isArray(res) ? res : []);
-        var keep = sel.dataset.pending || sel.value || '';
+        var keep = sel.value || '';
         sel.innerHTML = '<option value="">— No owner linked —</option>';
         clients.forEach(function (c) {
             var name = ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.name || c.email || ('Client #' + c.id);
@@ -10778,7 +10784,8 @@ function _saleLoadOwnerPicker() {
         });
         sel.dataset.loaded = 'true';
         if (keep) _saleSetOwnerClient(keep);
-    }).catch(function () { /* the list did not arrive: the picker keeps what it shows (the stored owner stays selected) */ });
+        if (status) status.textContent = clients.length ? clients.length + ' matching clients shown — search to narrow' : 'No matching client. Verify the name or email before creating a record.';
+    }).catch(function () { if (sel.dataset.lookupSeq === seq && status) status.textContent = 'Client lookup failed; current owner selection kept.'; });
 }
 function _saleSetOwnerClient(id) {
     var sel = document.getElementById('saleOwnerClientId');

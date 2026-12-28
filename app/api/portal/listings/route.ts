@@ -37,8 +37,12 @@ export async function GET(req: NextRequest) {
     ? lead.enabled_workspaces
     : (lead?.roles?.length ? lead.roles : [portalRole]);
   const workspaces = new Set<string>(workspaceList);
+  const ownerWorkspace = req.nextUrl.searchParams.get("workspace");
+  if (ownerWorkspace && (!["seller", "landlord"].includes(ownerWorkspace) || !workspaces.has(ownerWorkspace))) {
+    return NextResponse.json({ error: "Owner workspace not enabled" }, { status: 403 });
+  }
   const isOwner = workspaces.has("seller") || workspaces.has("landlord");
-  const isBuyer = workspaces.has("buyer") || workspaces.has("tenant") || workspaces.has("renter") || !isOwner;
+  const isBuyer = !ownerWorkspace && (workspaces.has("buyer") || workspaces.has("tenant") || workspaces.has("renter") || !isOwner);
 
   const out: Record<string, unknown>[] = [];
   const seen = new Set<string>();
@@ -49,7 +53,7 @@ export async function GET(req: NextRequest) {
   // enforced by the owner_client_id filter. The public IDX-display gate is intentionally NOT applied.
   if (isOwner) {
     const owned = await prisma.listing.findMany({
-      where: { owner_client_id: auth.userId },
+      where: { owner_client_id: auth.userId, ...(ownerWorkspace ? { listing_type: ownerWorkspace === "seller" ? "sale" : "rent" } : {}) },
       orderBy: { updated_at: "desc" },
     });
     for (const listing of owned) {

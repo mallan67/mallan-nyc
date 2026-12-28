@@ -8,12 +8,14 @@
 // validateSession + role check in the admin page). This module never returns
 // viewer identity — the builder reduces correlation keys to aggregate counts.
 import prisma from '@/lib/prisma';
+import { campaignSubmissionReport } from '@/lib/email/campaign-performance';
 import { composeSlugStreetName } from '@/lib/listing-slug';
 import {
   buildSellerReport,
   priceBandFor,
   type SellerReport,
   type SellerReportInput,
+  type ListingMarketingWork,
 } from './build-report';
 
 /** Bound row fetches so a hot listing cannot balloon the report query. */
@@ -75,6 +77,69 @@ export interface SellerReportListingRow {
  * Load and aggregate the seller report for one listing from existing data.
  * Read-only. Returns the truth-labeled aggregate report.
  */
+/**
+ * Same owner-visible marketing work for the CRM listing, owner report and
+ * seller/landlord portal. Existing MarketingActivity plus a read-only
+ * projection of canonical campaign audit events. There is no second campaign
+ * writer or backfill. Only exact campaign identity coalesces a manual entry.
+ */
+export async function loadListingMarketingWork(listing: { id: bigint; listing_id: string }): Promise<{ activities: ListingMarketingWork[]; limited: boolean }> {
+  const cap = 200;
+  const [manual, audit] = await Promise.all([
+    prisma.marketingActivity.findMany({
+      where: { listing_id: listing.id },
+      orderBy: [{ completed_at: 'desc' }, { id: 'desc' }], take: cap + 1,
+      include: { agent: { select: { full_name: true } } },
+    }),
+    prisma.auditEvent.findMany({
+      where: { entity_type: 'listing', entity_id: listing.listing_id,
+        action: { in: ['email:campaign_started', 'email:campaign_completed', 'email:campaign_batch_completed'] },
+        changes: { path: ['mode'], equals: 'live' } },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }], take: cap * 2 + 1,
+      select: { id: true, entity_id: true, action: true, created_at: true, changes: true },
+    }),
+  ]);
+  const runs = campaignSubmissionReport(audit.filter(a => a.action === 'email:campaign_completed')).filter(r => r.mode === 'live');
+  const completedIds = new Set(runs.map(r => r.campaign_id));
+  const work: ListingMarketingWork[] = runs.map(r => ({
+    id: `campaign:${r.run_id}`, type: 'email_blast', campaign_id: r.campaign_id,
+    campaign_state: 'completed', title: r.submitted ? 'Listing eblast submitted to mail provider' : 'Listing eblast run completed — no submissions',
+    description: `${r.submitted} submitted, ${r.failed} failed, ${r.skipped} skipped${r.unknown ? `, ${r.unknown} unverified` : ''}. Delivery and recipient engagement are not verified.`,
+    completed_at: r.completed_at, agent: null, submitted: r.submitted, failed: r.failed, skipped: r.skipped,
+  }));
+  const uncertainIds = new Set<string>();
+  // Completed chunks carry cumulative evidence. Use only the newest confirmed
+  // chunk per unfinished campaign, never add cumulative snapshots together.
+  for (const r of campaignSubmissionReport(audit.filter(a => a.action === 'email:campaign_batch_completed'))) {
+    if (r.mode !== 'live' || completedIds.has(r.campaign_id) || uncertainIds.has(r.campaign_id)) continue;
+    uncertainIds.add(r.campaign_id);
+    work.push({ id: `campaign:${r.run_id}`, type: 'email_blast', campaign_id: r.campaign_id,
+      campaign_state: 'outcome_unverified', title: 'Listing eblast — confirmed work; remaining outcome unverified',
+      description: `${r.submitted} submitted, ${r.failed} failed, ${r.skipped} skipped in confirmed batches. Remaining submission outcome is not yet verified.`,
+      completed_at: r.completed_at, agent: null, submitted: r.submitted, failed: r.failed, skipped: r.skipped });
+  }
+  for (const a of audit) {
+    if (!a.changes || typeof a.changes !== 'object' || Array.isArray(a.changes)) continue;
+    const c = a.changes as Record<string, unknown>;
+    if (c.mode !== 'live' || typeof c.campaign_id !== 'string' || completedIds.has(c.campaign_id) || uncertainIds.has(c.campaign_id)) continue;
+    uncertainIds.add(c.campaign_id);
+    // A started run can have sent messages before its completion audit.
+    // Unknown is never zero; do not encourage an automatic retry.
+    work.push({ id: `campaign:${a.id}`, type: 'email_blast', campaign_id: c.campaign_id,
+      campaign_state: 'outcome_unverified', title: 'Listing eblast — result not verified',
+      description: 'A live run was recorded without a valid completion. Review the existing run before resending.',
+      completed_at: a.created_at.toISOString(), agent: null });
+  }
+  for (const a of manual) {
+    const meta = a.metadata && typeof a.metadata === 'object' && !Array.isArray(a.metadata) ? a.metadata as Record<string, unknown> : {};
+    if (typeof meta.campaign_id === 'string' && (completedIds.has(meta.campaign_id) || uncertainIds.has(meta.campaign_id))) continue;
+    work.push({ id: a.id.toString(), type: a.activity_type, title: a.title, description: a.description,
+      completed_at: a.completed_at.toISOString(), agent: a.agent?.full_name || null });
+  }
+  work.sort((a,b) => b.completed_at.localeCompare(a.completed_at) || a.id.localeCompare(b.id));
+  return { activities: work.slice(0, cap), limited: manual.length > cap || audit.length > cap * 2 || work.length > cap };
+}
+
 export async function loadSellerReport(
   listing: SellerReportListingRow,
   now: Date = new Date()
@@ -82,7 +147,7 @@ export async function loadSellerReport(
   const listPrice = Number(listing.list_price.toString());
   const band = priceBandFor(listPrice);
 
-  const [totalViewCount, earliestView, viewerAgg, views7, views30, inquiryTotal, inquiryBySource, inquiry30, inquiryWithMessage, deviceAgg, views, inquiries, showings, actions, similarActives] = await Promise.all([
+  const [totalViewCount, earliestView, viewerAgg, views7, views30, inquiryTotal, inquiryBySource, inquiry30, inquiryWithMessage, deviceAgg, views, inquiries, showings, actions, similarActives, marketing, presentedOffers] = await Promise.all([
     // Codex #472 r1: true DB count so total_views is exact even when the
     // detail slice is capped at MAX_ROWS.
     prisma.listingView.count({ where: { listing_id: listing.listing_id } }),
@@ -172,6 +237,8 @@ export async function loadSellerReport(
       select: { list_price: true, days_on_market: true },
       take: MAX_ROWS,
     }),
+    loadListingMarketingWork(listing),
+    prisma.offer.count({ where: { listing_id: listing.listing_id, transmitted_to_seller_at: { not: null } } }),
   ]);
 
   const input: SellerReportInput = {
@@ -222,6 +289,9 @@ export async function loadSellerReport(
       days_on_market: s.days_on_market,
     })),
     now,
+    marketing_work: marketing.activities,
+    marketing_work_limited: marketing.limited,
+    presented_offer_count: presentedOffers,
   };
 
   return buildSellerReport(input);

@@ -30,6 +30,7 @@ import { listingCapabilities, CAPABILITY_DENIED } from "@/lib/auth/listing-capab
 import { REBNY_FIELD_TABLES } from "@/lib/compliance/rebny-field-tables";
 import { assertRlsLinkFree, rlsLinkConflictBody, rlsLinkOf, RlsLinkConflict } from "@/lib/listings/rls-link";
 import type { Prisma } from "@prisma/client";
+import { composeDbPublicMedia } from "@/lib/media/db-media-composition";
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -58,11 +59,11 @@ const FEATURE_KEYS: string[] = Array.from(new Set([
  * Resolve a listing by numeric ID or listing_id string.
  */
 async function findListing(id: string) {
-  const numericId = parseInt(id);
+  const numericId = /^\d+$/.test(id) ? BigInt(id) : null;
   let listing;
-  if (!isNaN(numericId)) {
+  if (numericId !== null) {
     listing = await prisma.listing.findUnique({
-      where: { id: BigInt(numericId) },
+      where: { id: numericId },
     });
   }
   if (!listing) {
@@ -88,7 +89,8 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
   // third-party) stays internally READABLE for reconciliation and audit — that
   // is exactly what `agent_id` legitimately records. Mutation is gated
   // separately in PATCH/DELETE below.
-  if (!listingCapabilities(auth, listing).mayViewHistory) {
+  const capabilities = listingCapabilities(auth, listing);
+  if (!capabilities.mayViewHistory) {
     return NextResponse.json(CAPABILITY_DENIED.ACCESS, { status: 403 });
   }
 
@@ -113,7 +115,24 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
   sanitized.list_agent_full_name = listing.list_agent_full_name ?? null;
   sanitized.list_office_name = listing.list_office_name ?? null;
 
-  return NextResponse.json(sanitized);
+  // Only the listing work surface needs the composed gallery; the existing
+  // form/viewer DTO and its media management API keep their contracts.
+  if (req.nextUrl?.searchParams.get("view") !== "workspace") return NextResponse.json(sanitized);
+  const mediaRows = await prisma.listingMedia.findMany({
+    where: { listing_id: listing.listing_id },
+    orderBy: [{ order: "asc" }, { id: "asc" }],
+    select: { media_key: true, media_url_original: true, media_url_cached: true,
+      media_type: true, media_category: true, media_classification: true,
+      order: true, preferred_photo_yn: true, status: true },
+  });
+  const gallery = composeDbPublicMedia({
+    listingId: listing.listing_id, rlsEligible: listing.rls_eligible,
+    tableRows: mediaRows.filter(m => m.status === "active"),
+    legacyMedia: Array.isArray(listing.media) ? listing.media : [],
+    hadRelationalRows: mediaRows.length > 0,
+    hadFeedRelationalRows: mediaRows.some(m => !m.media_key?.startsWith("crm:")),
+  });
+  return NextResponse.json({ ...sanitized, workspace_media: gallery.media, workspace_capabilities: capabilities });
 }
 
 /**

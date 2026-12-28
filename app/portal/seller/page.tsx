@@ -184,7 +184,7 @@ export default function SellerPortalPage() {
   // catch only when the error was NOT a session expiry, so genuine
   // empty-state and transient API errors still degrade gracefully.
   const fetchListingsResource = useCallback(async (_: string | number, signal: AbortSignal): Promise<PortalListing[]> => {
-    const data = await portalFetch<{ listings: PortalListing[] }>('/api/portal/listings', { signal });
+    const data = await portalFetch<{ listings: PortalListing[] }>('/api/portal/listings?workspace=seller', { signal });
     return data.listings || [];
   }, [portalFetch]);
   const listingsRes = useAsyncResource(userId, fetchListingsResource);
@@ -192,7 +192,7 @@ export default function SellerPortalPage() {
   const listingsLoading = listingsRes.loading;
 
   const fetchShowingsResource = useCallback(async (_: string | number, signal: AbortSignal): Promise<PortalShowing[]> => {
-    const data = await portalFetch<{ showings: PortalShowing[] }>('/api/portal/showings', { signal });
+    const data = await portalFetch<{ showings: PortalShowing[] }>('/api/portal/showings?workspace=seller', { signal });
     return data.showings || [];
   }, [portalFetch]);
   const showingsRes = useAsyncResource(userId, fetchShowingsResource);
@@ -200,7 +200,7 @@ export default function SellerPortalPage() {
   const showingsLoading = showingsRes.loading;
 
   const fetchOffersResource = useCallback(async (_: string | number, signal: AbortSignal): Promise<Offer[]> => {
-    const data = await portalFetch<{ offers: Offer[] }>('/api/portal/offers', { signal });
+    const data = await portalFetch<{ offers: Offer[] }>('/api/portal/offers?workspace=seller', { signal });
     return data.offers || [];
   }, [portalFetch]);
   const offersRes = useAsyncResource(userId, fetchOffersResource);

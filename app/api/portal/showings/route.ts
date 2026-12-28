@@ -3,6 +3,7 @@
 // Uses centralized DTO for REBNY-compliant address suppression.
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { leadAccessRoles } from "@/lib/portal/listing-ownership";
 import { requireAuth, isAuthError, logAuditEvent } from "@/lib/auth";
 import { sanitizeForPublic } from "@/lib/compliance/dto";
 import { assertWriteAllowed } from "@/lib/auth/readonly-guard";
@@ -29,10 +30,15 @@ export async function GET(req: NextRequest) {
   // buyers see showings they requested
   const lead = await prisma.lead.findUnique({
     where: { id: auth.userId },
-    select: { portal_role: true, agent_id: true },
+    select: { portal_role: true, roles: true, enabled_workspaces: true, agent_id: true },
   });
 
-  const isSellerRole = lead?.portal_role === "seller" || lead?.portal_role === "landlord";
+  const workspace = req.nextUrl.searchParams.get("workspace");
+  if (workspace && (!["seller", "landlord"].includes(workspace) || !leadAccessRoles(lead).includes(workspace))) {
+    return NextResponse.json({ error: "Owner workspace not enabled" }, { status: 403 });
+  }
+  // Preserve existing buyer/tenant reader when no owner workspace requested.
+  const isSellerRole = !!workspace || lead?.portal_role === "seller" || lead?.portal_role === "landlord";
 
   // Sellers/landlords: showings on THEIR OWN listings (owner_client_id = lead.id).
   // Scoping by agent_id (previous behavior) leaked showings across clients sharing an
@@ -41,7 +47,7 @@ export async function GET(req: NextRequest) {
   let showingWhere;
   if (isSellerRole) {
     const ownedListings = await prisma.listing.findMany({
-      where: { owner_client_id: auth.userId },
+      where: { owner_client_id: auth.userId, ...(workspace ? { listing_type: workspace === "seller" ? "sale" : "rent" } : {}) },
       select: { id: true },
     });
     const listingIds = ownedListings.map((l) => l.id);

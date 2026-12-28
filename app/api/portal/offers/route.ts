@@ -5,6 +5,7 @@
 // Uses centralized DTO for REBNY-compliant address suppression.
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { isOwnerLead, leadAccessRoles } from "@/lib/portal/listing-ownership";
 import { requireAuth, isAuthError, logAuditEvent } from "@/lib/auth";
 import { sanitizeForPublic } from "@/lib/compliance/dto";
 import { assertWriteAllowed } from "@/lib/auth/readonly-guard";
@@ -62,14 +63,19 @@ export async function GET(req: NextRequest) {
   // Verify this is a seller or landlord
   const lead = await prisma.lead.findUnique({
     where: { id: auth.userId },
-    select: { portal_role: true, agent_id: true },
+    select: { portal_role: true, roles: true, enabled_workspaces: true, agent_id: true },
   });
 
-  if (!lead || !["seller", "landlord"].includes(lead.portal_role ?? "")) {
+  if (!lead || !isOwnerLead(lead)) {
     return NextResponse.json(
       { error: "Offers are only available for seller/landlord portals" },
       { status: 403 }
     );
+  }
+
+  const workspace = req.nextUrl.searchParams.get("workspace");
+  if (workspace && (!["seller", "landlord"].includes(workspace) || !leadAccessRoles(lead).includes(workspace))) {
+    return NextResponse.json({ error: "Owner workspace not enabled" }, { status: 403 });
   }
 
   // Scope to THIS client's own listings only.
@@ -79,6 +85,7 @@ export async function GET(req: NextRequest) {
   const ownedListings = await prisma.listing.findMany({
     where: {
       owner_client_id: auth.userId,
+      ...(workspace ? { listing_type: workspace === "seller" ? "sale" : "rent" } : {}),
       owner_opt_out: false,
       participant_only: false,
       internet_entire_listing_display_yn: true,

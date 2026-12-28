@@ -206,8 +206,8 @@ var MallanAPI = (function () {
       return _fetch('/api/crm/listings' + query);
     },
 
-    get: function (id) {
-      return _fetch('/api/crm/listings/' + encodeURIComponent(id));
+    get: function (id, options) {
+      return _fetch('/api/crm/listings/' + encodeURIComponent(id) + (options && options.view === 'workspace' ? '?view=workspace' : ''));
     },
 
     create: function (data) {
@@ -282,6 +282,7 @@ var MallanAPI = (function () {
     list: function (params) {
       params = params || {};
       var qs = [];
+      if (params.search) qs.push('search=' + encodeURIComponent(params.search));
       if (params.status) qs.push('status=' + encodeURIComponent(params.status));
       if (params.limit) qs.push('limit=' + params.limit);
       if (params.offset) qs.push('offset=' + params.offset);
@@ -479,6 +480,7 @@ var MallanAPI = (function () {
     list: function (params) {
       params = params || {};
       var qs = [];
+      if (params.listing_id) qs.push('listing_id=' + encodeURIComponent(params.listing_id));
       if (params.status) qs.push('status=' + encodeURIComponent(params.status));
       if (params.date_from) qs.push('date_from=' + encodeURIComponent(params.date_from));
       if (params.date_to) qs.push('date_to=' + encodeURIComponent(params.date_to));

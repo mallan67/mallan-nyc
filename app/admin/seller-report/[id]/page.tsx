@@ -243,8 +243,14 @@ export default async function SellerReportPage({
           </p>
         </Section>
 
-        <Section title="Campaign links" truthLevel={report.campaigns.truth_level}>
+        <Section title="Listing eblast activity" truthLevel={report.campaigns.truth_level}>
           <p className="text-sm text-[#1a1a1a]/60">{report.campaigns.note}</p>
+          {report.campaigns.runs?.map(run => (
+            <div key={run.id} className="mt-3 border-t pt-2 text-sm">
+              <p className="font-medium">{run.title}</p>
+              <p>{new Date(run.completed_at).toLocaleDateString("en-US", { timeZone: "America/New_York" })} — {run.description}</p>
+            </div>
+          ))}
         </Section>
 
         <Section title="Portal-reported metrics" truthLevel={report.portal_reported.truth_level}>

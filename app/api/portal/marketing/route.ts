@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireWorkspace, isAuthError } from "@/lib/auth";
 import { canAccessOwnerListing } from "@/lib/portal/listing-ownership";
+import { loadListingMarketingWork } from "@/lib/seller-report/load-report";
 
 export async function GET(req: NextRequest) {
   // requireWorkspace (not requirePortalRole) so a workspace-only owner — enabled_workspaces:['seller']
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest) {
 
   const listing = await prisma.listing.findFirst({
     where: { listing_id: listingId },
-    select: { id: true, owner_client_id: true },
+    select: { id: true, listing_id: true, owner_client_id: true },
   });
   // Ownership enforcement (REBNY Art. III §2): the caller must OWN this listing to see its
   // marketing log. Deny non-owners with 404 (not 403) so existence is not leaked.
@@ -27,21 +28,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Listing not found" }, { status: 404 });
   }
 
-  const activities = await prisma.marketingActivity.findMany({
-    where: { listing_id: listing.id },
-    orderBy: { completed_at: "desc" },
-    include: { agent: { select: { full_name: true } } },
-  });
-
+  const { activities, limited } = await loadListingMarketingWork(listing);
+  // Preserve portal's activity shape. Do not return campaign identifiers,
+  // raw audit metadata, recipient details, or staff-only retry instructions.
   return NextResponse.json({
-    count: activities.length,
-    activities: activities.map((a) => ({
-      id: a.id.toString(),
-      type: a.activity_type,
-      title: a.title,
-      description: a.description,
-      completed_at: a.completed_at,
-      agent: a.agent?.full_name || null,
+    count: activities.length, limited,
+    activities: activities.map(a => ({
+      id: a.id, type: a.type, title: a.title,
+      description: a.campaign_state === "outcome_unverified" && a.submitted === undefined ? "Submission outcome is not yet verified." : a.description,
+      completed_at: a.completed_at, agent: a.agent,
     })),
   });
 }

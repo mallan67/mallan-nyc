@@ -54,6 +54,7 @@ var Workspace = (function () {
   // ═══════════════════════════════════════════════════════════════════════
 
   function openClient(clientId, tab) {
+    _listingRequest++; _reviewedOwnerReport = null;
     tab = tab || 'overview';
     _clientId = clientId;
     _clientTab = tab;
@@ -3925,46 +3926,32 @@ var Workspace = (function () {
     });
   }
 
-  function _scheduleShowing() {
+  function _scheduleShowing(listingContext) {
+    var listingId = listingContext ? _listingKey() : '';
+    var address = listingContext && _listing ? _resolveAddr(_listing.address) : '';
     CRM.openModal('Schedule Showing',
       '<form id="schedShowingForm" class="space-y-4">' +
-        '<div class="grid grid-cols-2 gap-4">' +
-          '<div class="form-group"><label class="form-label">Date *</label><input class="form-input" type="date" name="date" required></div>' +
-          '<div class="form-group"><label class="form-label">Time *</label><input class="form-input" type="time" name="time" required></div>' +
-        '</div>' +
-        '<div class="form-group"><label class="form-label">Address *</label><input class="form-input" name="address" required placeholder="Enter property address"></div>' +
-        '<div class="form-group"><label class="form-label">Type</label>' +
-          '<select class="form-input form-select" name="type">' +
-            '<option value="Private Showing" selected>Private Showing</option>' +
-            '<option value="Open House">Open House</option>' +
-            '<option value="Virtual Tour">Virtual Tour</option>' +
-          '</select></div>' +
-        '<div class="form-group"><label class="form-label">Notes</label><textarea class="form-input" name="notes" rows="2" placeholder="Optional notes..."></textarea></div>' +
-      '</form>',
-      {
-        footer: '<button class="btn btn-outline" onclick="CRM.closeModal()">Cancel</button>' +
-          '<button class="btn btn-gold" onclick="Workspace._submitShowing()"><i class="fas fa-calendar-plus"></i> Schedule</button>',
-      }
-    );
+      (listingContext ? '<p class="font-semibold text-sm">' + E(address || listingId) + '</p><input type="hidden" name="listing_id" value="' + E(listingId) + '">' :
+        '<div class="form-group"><label class="form-label">Listing ID *</label><input class="form-input" name="listing_id" required placeholder="Use the exact listing ID"></div>') +
+      '<input type="hidden" name="listing_context" value="' + (listingContext ? 'yes' : 'no') + '">' +
+      '<div class="grid grid-cols-2 gap-4"><div class="form-group"><label class="form-label">Date *</label><input class="form-input" type="date" name="date" required></div>' +
+      '<div class="form-group"><label class="form-label">Time *</label><input class="form-input" type="time" name="time" required></div></div>' +
+      '<div class="form-group"><label class="form-label">Type</label><select class="form-input" name="type"><option value="private">Private showing</option><option value="virtual">Virtual showing</option></select></div>' +
+      (listingContext ? '<div class="form-group"><label class="form-label">Existing client ID (optional)</label><input class="form-input" name="lead_id" placeholder="Only an existing client, if applicable"></div>' : '') +
+      '<div class="form-group"><label class="form-label">Notes</label><textarea class="form-input" name="notes" rows="2"></textarea></div></form>',
+      { footer: '<button class="btn btn-outline" onclick="CRM.closeModal()">Cancel</button><button class="btn btn-gold" onclick="Workspace._submitShowing()">Schedule</button>' });
   }
-
   function _submitShowing() {
     var form = document.getElementById('schedShowingForm');
     if (!form || !form.checkValidity()) { if (form) form.reportValidity(); return; }
-    var data = { client_id: _clientId };
-    new FormData(form).forEach(function (v, k) { if (v) data[k] = v; });
-
-    // Include listing_id if available from listing workspace context
-    if (_listingId) data.listing_id = _listingId;
-
-    MallanAPI.showings.create(data).then(function () {
-      Events.log('showing_scheduled', 'client', _clientId, { date: data.date, address: data.address, type: data.type, listing_id: data.listing_id });
-      CRM.closeModal();
-      CRM.toast('Showing scheduled', 'success');
-      _renderClientTab();
-    }).catch(function (err) {
-      CRM.toast('Failed to schedule showing: ' + (err.message || 'Unknown error'), 'error');
-    });
+    var data = {}; new FormData(form).forEach(function(v,k) { if (v) data[k] = v; });
+    var listingContext = data.listing_context === 'yes'; delete data.listing_context;
+    if (listingContext && data.listing_id !== _listingKey()) { CRM.toast('Listing changed; reopen the showing form', 'error'); return; }
+    if (!listingContext) data.lead_id = String(_clientId);
+    MallanAPI.showings.create(data).then(function() {
+      CRM.closeModal(); CRM.toast('Showing scheduled', 'success');
+      if (listingContext) _renderListingTab(); else _renderClientTab();
+    }).catch(function(err) { CRM.toast('Failed to schedule showing: ' + (err.message || 'Unknown error'), 'error'); });
   }
 
   // ─── Tab: Documents ──────────────────────────────────────────────────
@@ -4805,34 +4792,39 @@ var Workspace = (function () {
   var _listingData = {};
 
   var LISTING_TABS = [
-    { id: 'overview',   label: 'Overview',    icon: 'fa-building' },
-    { id: 'media',      label: 'Media',       icon: 'fa-camera' },
-    { id: 'compliance', label: 'Compliance',  icon: 'fa-shield-alt' },
-    { id: 'sent',       label: 'Sent To',     icon: 'fa-paper-plane' },
-    { id: 'inquiries',  label: 'Inquiries',   icon: 'fa-inbox' },
-    { id: 'showings',   label: 'Showings',    icon: 'fa-calendar' },
-    { id: 'history',    label: 'History',      icon: 'fa-history' },
-    { id: 'documents',  label: 'Documents',   icon: 'fa-folder' },
-    { id: 'health',     label: 'Health',       icon: 'fa-heartbeat' },
-    { id: 'portal',     label: 'Portal',       icon: 'fa-globe' },
+    { id: 'overview', label: 'Overview', icon: 'fa-building' },
+    { id: 'media', label: 'Media', icon: 'fa-camera' },
+    { id: 'sent', label: 'Marketing', icon: 'fa-paper-plane' },
+    { id: 'inquiries', label: 'Inquiries', icon: 'fa-inbox' },
+    { id: 'showings', label: 'Showings', icon: 'fa-calendar' },
+    { id: 'history', label: 'History', icon: 'fa-history' },
+    { id: 'documents', label: 'Documents', icon: 'fa-folder' },
+    { id: 'compliance', label: 'Compliance & distribution', icon: 'fa-shield-alt' },
   ];
-
+  var _listingRequest = 0, _reviewedOwnerReport = null;
+  function _listingKey() { return String((_listing && _listing.listing_id) || _listingId || ''); }
+  function _listingEditable() { return !!(_listing && _listing.workspace_capabilities && _listing.workspace_capabilities.mayManageMallanLocalListing); }
+  function _listingMoney(v) { return v == null || v === '' ? 'Not recorded' : $(v); }
+  function _fact(v) { return v == null || v === '' ? 'Not recorded' : String(v); }
+  function _gallery() { return Array.isArray(_listing && _listing.workspace_media) ? _listing.workspace_media : []; }
+  function _tabAlias(tab) { return tab === 'health' || tab === 'portal' ? 'compliance' : tab || 'overview'; }
   function openListing(listingId, tab) {
-    tab = tab || 'overview';
-    _listingId = listingId;
-    _listingTab = tab;
-
+    var request = ++_listingRequest;
+    _listingId = String(listingId); _listing = null; _listingData = {}; _reviewedOwnerReport = null;
+    _listingTab = _tabAlias(tab);
     CRM.setPanelTitle('Listing Workspace');
-    var c = CRM.getContent();
-    c.innerHTML = UI.loading();
-
-    MallanAPI.listings.get(listingId).then(function (data) {
+    var c = CRM.getContent(); c.innerHTML = UI.loading();
+    MallanAPI.listings.get(listingId, { view: 'workspace' }).then(function(data) {
+      if (request !== _listingRequest) return;
       _listing = data.listing || data;
-      _renderListingWorkspace(c);
-      _loadListingSecondary();
-    }).catch(function (err) {
+      // Keep the existing numeric document/event key; listing business APIs
+      // receive the canonical ListingId, not a numeric or address guess.
+      _listingId = String(_listing.id || listingId);
+      _renderListingWorkspace(c); _loadListingSecondary(request);
+    }).catch(function(err) {
+      if (request !== _listingRequest) return;
       c.innerHTML = UI.emptyState('fa-exclamation-circle', 'Could not load listing: ' + (err.message || 'Unknown error'),
-        '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/sales/listings\')">Back to Listings</button>');
+        '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/ops/listings\')">Back to Listings</button>');
     });
   }
 
@@ -4853,70 +4845,27 @@ var Workspace = (function () {
   }
 
   function _renderListingWorkspace(c) {
-    var l = _listing;
-    var address = _resolveAddr(l.address) || l.UnparsedAddress || 'No address';
-    var price = l.ListPrice || l.price || l.list_price;
-    var status = l.status || l.StandardStatus || 'Active';
-    var side = _listingSide(_listingId, l);
-
-    var html = '<div class="space-y-0">';
-
-    // Header
-    html += '<div class="workspace-header">' +
-      '<div class="flex items-center justify-between">' +
-        '<div>' +
-          '<h2 class="text-xl font-bold text-gray-900">' + E(address) + '</h2>' +
-          '<div class="flex items-center gap-3 mt-1">' +
-            '<span class="text-lg font-bold text-gold">' + $(price) + '</span>' +
-            UI.statusBadge(status) +
-            '<span class="text-xs text-gray-500">DOM: ' + (l.cumulative_dom || l.days_on_market || '0') + '</span>' +
-          '</div>' +
-        '</div>' +
-        '<div class="flex gap-2">' +
-          '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + side + '-view?id=' + E(_listingId) + '\',\'_blank\')"><i class="fas fa-eye"></i> View</button>' +
-          (Permissions.canEditListing(l) ? '<button class="btn btn-sm btn-gold" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')"><i class="fas fa-edit"></i> Edit</button>' : '') +
-        '</div>' +
-      '</div>' +
-      '<div class="flex flex-wrap gap-4 mt-3 text-xs text-gray-500">' +
-        '<span>' + (l.BedroomsTotal || l.beds || '-') + ' bd / ' + (l.BathroomsTotalInteger || l.baths || '-') + ' ba</span>' +
-        (l.LivingArea || l.sqft ? '<span>' + Number(l.LivingArea || l.sqft).toLocaleString() + ' sqft</span>' : '') +
-        '<span>' + E(l.PropertySubType || l.property_type || '') + '</span>' +
-      '</div>' +
-    '</div>';
-
-    // Tabs
-    html += UI.tabs(LISTING_TABS, _listingTab, 'Workspace.switchListingTab');
-
-    // Sticky action bar — same side as the header buttons
-    var isRental = side === 'rental';
-    html += '<div class="workspace-action-bar">' +
-      '<div class="action-group">' +
-        '<button class="btn btn-sm btn-gold" onclick="CRM.quickSendListing()"><i class="fas fa-paper-plane"></i> <span class="hidden sm:inline">Send</span></button>' +
-        (Permissions.canEditListing(l) ? '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + (isRental ? 'rental' : 'sale') + '-listing?id=' + E(_listingId) + '\',\'_blank\')"><i class="fas fa-edit"></i> <span class="hidden sm:inline">Edit</span></button>' : '') +
-        '<button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + (isRental ? 'rental' : 'sale') + '-view?id=' + E(_listingId) + '\',\'_blank\')"><i class="fas fa-eye"></i> <span class="hidden sm:inline">View</span></button>' +
-      '</div>' +
-      '<div class="action-group">' +
-        '<button class="btn btn-sm btn-outline" onclick="Panels._launchSearch(\'?compareContext=' + E(_listingId) + '\')"><i class="fas fa-search"></i> <span class="hidden sm:inline">Compare</span></button>' +
-      '</div>' +
-    '</div>';
-
-    // Content + Right Rail
-    html += '<div class="flex gap-4">';
-    html += '<div class="flex-1 min-w-0"><div id="wsListingContent" class="workspace-content">' + UI.loading() + '</div></div>';
-
-    // Right rail
-    html += '<div class="hidden lg:block w-72 flex-shrink-0"><div class="space-y-3">' +
-      _listingRightRail(l) +
-    '</div></div>';
-
-    html += '</div>';
-    html += '</div>';
-    c.innerHTML = html;
-
+    var l = _listing, side = _listingSide(_listingKey(), l), cap = l.workspace_capabilities || {};
+    c.innerHTML = '<div class="workspace-header"><div class="flex flex-wrap items-center justify-between gap-3">' +
+      '<div><button class="text-xs text-gray-500 mb-2" onclick="Router.navigate(\'/ops/listings\')"><i class="fas fa-arrow-left"></i> Listings</button>' +
+      '<h2 class="text-xl font-bold">' + E(_resolveAddr(l.address) || l.listing_id) + '</h2>' +
+      '<div class="flex flex-wrap items-center gap-3 mt-1"><span class="text-lg font-bold text-gold">' +
+      E(_listingMoney(l.list_price)) + (side === 'rental' ? '/mo' : '') + '</span>' + UI.statusBadge(l.status || 'Unknown') +
+      '<span class="text-xs text-gray-500">' + E(l.listing_id) + ' · DOM: ' + E(_fact(l.days_on_market)) + '</span></div></div>' +
+      '<div class="flex flex-wrap gap-2"><button class="btn btn-sm btn-outline" onclick="window.open(\'/crm/' + side + '-view?id=' + E(_listingId) + '\',\'_blank\')">View listing</button>' +
+      (_listingEditable() ? '<button class="btn btn-sm btn-outline" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Edit listing</button>' +
+        '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(_listingKey()) + '\')"><i class="fas fa-paper-plane"></i> Eblast</button>' +
+        '<button class="btn btn-sm btn-outline" onclick="Workspace._reviewOwnerReport()">Owner report</button>' : '') +
+      '</div></div>' +
+      (cap.sourceClass === 'mallan-rls-return-copy' ? '<p class="mt-2 text-sm text-amber-800">RLS return copy — read only. Use the existing Mallan listing for editing, marketing and owner reporting. Reconcile only a verified RLS ID.</p>' :
+       cap.sourceClass === 'third-party-rls' ? '<p class="mt-2 text-sm text-gray-600">Third-party RLS listing — read only.</p>' : '') +
+      '</div>' + UI.tabs(LISTING_TABS, _listingTab, 'Workspace.switchListingTab') +
+      '<div id="wsListingContent" class="workspace-content">' + UI.loading() + '</div>';
     _renderListingTab();
   }
 
   function switchListingTab(tab) {
+    tab = _tabAlias(tab);
     _listingTab = tab;
     Router.navigate('/workspace/listing/' + _listingId + '/' + tab, { silent: true });
     document.querySelectorAll('.workspace-tab').forEach(function (el, i) {
@@ -4939,91 +4888,25 @@ var Workspace = (function () {
       case 'showings':   _listingShowings(el); break;
       case 'history':    _listingHistory(el); break;
       case 'documents':  _listingDocuments(el); break;
-      case 'health':     _listingHealth(el); break;
-      case 'portal':     _listingPortal(el); break;
       default:           _listingOverview(el);
     }
   }
 
-  function _listingRightRail(l) {
-    var alerts = Alerts.getForEntity('listing', _listingId);
-    var html = '';
-
-    // Quick actions
-    html += '<div class="card p-3"><h4 class="text-xs font-bold text-gray-500 uppercase mb-2">Quick Actions</h4>' +
-      '<div class="space-y-1">' +
-        '<button class="w-full text-left text-sm p-2 rounded hover:bg-gray-50" onclick="CRM.quickSendListing()"><i class="fas fa-paper-plane text-xs text-gray-400 mr-2"></i>Send to Clients</button>' +
-        '<button class="w-full text-left text-sm p-2 rounded hover:bg-gray-50" onclick="Workspace.switchListingTab(\'media\')"><i class="fas fa-camera text-xs text-gray-400 mr-2"></i>Manage Photos</button>' +
-        '<button class="w-full text-left text-sm p-2 rounded hover:bg-gray-50" onclick="Workspace.switchListingTab(\'compliance\')"><i class="fas fa-shield-alt text-xs text-gray-400 mr-2"></i>Run Audit</button>' +
-      '</div></div>';
-
-    // Listing Health Summary (computed from real data)
-    var comp = Panels._computeListingCompliance(l);
-    var photos = l.photos || l.Media || [];
-    var dom = Number(l.cumulative_dom || l.days_on_market || 0);
-    var healthIssues = 0;
-    if (comp.issues.length > 0) healthIssues += comp.issues.length;
-    if (photos.length === 0) healthIssues++;
-    if (dom > 60) healthIssues++;
-    var healthLabel = healthIssues === 0 ? 'Healthy' : healthIssues <= 2 ? 'Needs Attention' : 'At Risk';
-    var healthColor = healthIssues === 0 ? '#059669' : healthIssues <= 2 ? '#F59E0B' : '#DC2626';
-    var healthBg = healthIssues === 0 ? 'bg-green-50' : healthIssues <= 2 ? 'bg-yellow-50' : 'bg-red-50';
-
-    html += '<div class="card p-3 ' + healthBg + '"><h4 class="text-xs font-bold text-gray-500 uppercase mb-2">Listing Health</h4>' +
-      '<div class="flex items-center gap-2 mb-2">' +
-        '<span class="text-lg font-bold" style="color:' + healthColor + '">' + healthLabel + '</span>' +
-      '</div>' +
-      '<div class="space-y-1 text-xs">' +
-        '<div class="flex justify-between"><span>Compliance</span><span class="font-bold" style="color:' + (comp.issues.length > 0 ? '#DC2626' : '#059669') + '">' + (comp.issues.length > 0 ? comp.issues.length + ' issues' : 'Clean') + '</span></div>' +
-        '<div class="flex justify-between"><span>Photos</span><span class="font-bold" style="color:' + (photos.length === 0 ? '#DC2626' : photos.length < 3 ? '#F59E0B' : '#059669') + '">' + photos.length + ' uploaded</span></div>' +
-        '<div class="flex justify-between"><span>DOM</span><span class="font-bold" style="color:' + (dom > 90 ? '#DC2626' : dom > 60 ? '#F59E0B' : '#059669') + '">' + dom + ' days</span></div>' +
-      '</div>' +
-      '<button class="btn btn-sm btn-outline w-full mt-2" onclick="Workspace.switchListingTab(\'health\')">View Details</button>' +
-    '</div>';
-
-    // Mini timeline (last 5 events)
-    var events = Events.getByEntity('listing', _listingId).slice(0, 5);
-    if (events.length > 0) {
-      html += '<div class="card p-3"><h4 class="text-xs font-bold text-gray-500 uppercase mb-2">Recent Activity</h4>' +
-        '<div class="space-y-2">';
-      events.forEach(function (e) {
-        html += '<div class="flex gap-2 text-xs"><i class="fas ' + Events.icon(e.type) + ' text-gray-400 mt-0.5"></i>' +
-          '<div><p class="font-medium">' + Events.label(e.type) + '</p><p class="text-gray-400">' + Utils.formatTimeAgo(e.createdAt) + '</p></div></div>';
-      });
-      html += '</div></div>';
-    }
-
-    // Alerts
-    if (alerts.length > 0) {
-      html += '<div class="card p-3"><h4 class="text-xs font-bold text-gray-500 uppercase mb-2">Alerts</h4><div class="space-y-2">';
-      alerts.forEach(function (a) {
-        html += '<div class="flex gap-2 text-xs p-2 rounded" style="background:' + Alerts.severityBg(a.severity) + '">' +
-          '<i class="fas ' + Alerts.severityIcon(a.severity) + '" style="color:' + Alerts.severityColor(a.severity) + '"></i>' +
-          '<span>' + E(a.title) + '</span></div>';
-      });
-      html += '</div></div>';
-    }
-
-    return html;
+  function _listingEvents() {
+    var ids = [_listingId, _listingKey()].filter(function(x,i,a) { return x && a.indexOf(x) === i; });
+    var seen = Object.create(null), out = [];
+    ids.forEach(function(id) { Events.getByEntity('listing', id).forEach(function(e) {
+      var key = e.id == null ? JSON.stringify([e.type,e.createdAt,e.payload]) : String(e.id);
+      if (!seen[key]) { seen[key] = true; out.push(e); }
+    }); });
+    return out.sort(function(a,b) { return new Date(b.createdAt) - new Date(a.createdAt); });
   }
-
-  function _loadListingSecondary() {
-    Promise.all([
-      Events.loadForEntity('listing', _listingId),
-      Documents.list('listing', _listingId),
-      MallanAPI.agents.list().catch(function () { return { agents: [] }; }),
-    ]).then(function (r) {
-      _listingData.events = r[0] || [];
-      _listingData.documents = r[1] || [];
-      // Build agent lookup
-      var agents = (r[2] && r[2].agents) ? r[2].agents : [];
-      _listingData.agentMap = {};
-      agents.forEach(function (a) {
-        var id = a.id || a.agent_id;
-        var name = a.name || ((a.first_name || '') + ' ' + (a.last_name || '')).trim() || a.email || id;
-        if (id) _listingData.agentMap[id] = name;
-      });
-    }).catch(function () {});
+  function _loadListingSecondary(request) {
+    var id = _listingId, key = _listingKey(), loads = [Events.loadForEntity('listing', id)];
+    if (key !== id) loads.push(Events.loadForEntity('listing', key));
+    Promise.all(loads).then(function() {
+      if (request === _listingRequest && (_listingTab === 'history' || _listingTab === 'sent')) _renderListingTab();
+    }).catch(function() {});
   }
 
   // ─── Listing helpers ─────────────────────────────────────────────────
@@ -5060,573 +4943,145 @@ var Workspace = (function () {
     return agentId;
   }
 
-  function _computeHealthScore(l) {
-    var photos = l.photos || l.Media || [];
-    var dom = Number(l.cumulative_dom || l.days_on_market || 0);
-    var comp = Panels._computeListingCompliance(l);
-    var sentEvents = Events.getByEntity('listing', _listingId).filter(function (e) { return e.type === 'listing_sent' || e.type === 'quick_send_executed'; });
-    var score = 100;
-    var indicators = [];
-
-    // 1. Stale DOM
-    var domSeverity = dom > 90 ? 'critical' : dom > 60 ? 'warning' : 'good';
-    if (dom > 90) score -= 25;
-    else if (dom > 60) score -= 10;
-    indicators.push({
-      label: 'Days on Market',
-      severity: domSeverity,
-      value: dom + ' days',
-      detail: dom > 90 ? 'Active for ' + dom + ' days — strongly consider a price adjustment or new marketing strategy' :
-              dom > 60 ? 'Approaching stale territory — monitor closely and prepare contingency plan' :
-              'Within normal range',
-      action: dom > 60 ? '<button class="btn btn-xs btn-outline mt-1" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Adjust Price</button>' : '',
-    });
-
-    // 2. No Inquiries
-    var inquiryEvents = Events.getByEntity('listing', _listingId).filter(function (e) { return e.type === 'inquiry_received'; });
-    var recentInquiries = inquiryEvents.filter(function (e) { return (Date.now() - new Date(e.createdAt).getTime()) < 30 * 86400000; });
-    var inqSeverity = recentInquiries.length === 0 && dom > 14 ? 'warning' : recentInquiries.length === 0 && dom > 30 ? 'critical' : 'good';
-    if (recentInquiries.length === 0 && dom > 30) score -= 20;
-    else if (recentInquiries.length === 0 && dom > 14) score -= 10;
-    indicators.push({
-      label: 'Inquiry Activity',
-      severity: inqSeverity,
-      value: recentInquiries.length + ' in last 30 days',
-      detail: recentInquiries.length === 0 && dom > 14 ? 'No inquiries received — listing may need better marketing, new photos, or price adjustment' :
-              recentInquiries.length > 0 ? recentInquiries.length + ' recent inquiries show active interest' :
-              'New listing — allow time for market exposure',
-      action: recentInquiries.length === 0 && dom > 14 ? '<button class="btn btn-xs btn-outline mt-1" onclick="CRM.quickSendListing()">Push to Clients</button>' : '',
-    });
-
-    // 3. Low Engagement
-    var sendCount = sentEvents.length;
-    var reactionEvents = Events.getByEntity('listing', _listingId).filter(function (e) {
-      return e.type === 'client_liked' || e.type === 'client_disliked' || e.type === 'client_discuss';
-    });
-    var reactionRate = sendCount > 0 ? Math.round((reactionEvents.length / sendCount) * 100) : 0;
-    var engSeverity = sendCount > 3 && reactionRate < 20 ? 'warning' : sendCount > 5 && reactionRate < 10 ? 'critical' : 'good';
-    if (sendCount > 5 && reactionRate < 10) score -= 15;
-    else if (sendCount > 3 && reactionRate < 20) score -= 8;
-    indicators.push({
-      label: 'Client Engagement',
-      severity: engSeverity,
-      value: sendCount + ' sends, ' + reactionEvents.length + ' reactions (' + reactionRate + '%)',
-      detail: sendCount === 0 ? 'Not yet sent to any clients' :
-              reactionRate < 20 && sendCount > 3 ? 'Low reaction rate — listing may not match client criteria well' :
-              'Engagement is within normal range',
-      action: sendCount === 0 ? '<button class="btn btn-xs btn-gold mt-1" onclick="CRM.quickSendListing()">Send Now</button>' : '',
-    });
-
-    // 4. Pricing Risk (placeholder — needs market data, will be filled async)
-    indicators.push({
-      label: 'Pricing Risk',
-      severity: 'good',
-      value: 'Checking...',
-      detail: 'Comparing to neighborhood median',
-      action: '',
-      id: 'healthPricingRisk',
-    });
-
-    // 5. Compliance Risk
-    var compIssues = comp.issues.length;
-    var compSeverity = comp.status === 'violation' ? 'critical' : compIssues > 0 ? 'warning' : 'good';
-    if (comp.status === 'violation') score -= 30;
-    else if (compIssues > 0) score -= 10;
-    indicators.push({
-      label: 'Compliance Risk',
-      severity: compSeverity,
-      value: compIssues === 0 ? 'No issues' : compIssues + ' issue(s) found',
-      detail: compIssues > 0 ? comp.issues.map(function (i) { return i.description; }).join('; ') : 'All compliance checks pass',
-      action: compIssues > 0 ? '<button class="btn btn-xs btn-outline mt-1" onclick="Workspace.switchListingTab(\'compliance\')">View Issues</button>' : '',
-    });
-
-    // 6. Media Quality
-    var photoCount = photos.length;
-    var mediaSeverity = photoCount === 0 ? 'critical' : photoCount < 3 ? 'warning' : 'good';
-    if (photoCount === 0) score -= 25;
-    else if (photoCount < 3) score -= 10;
-    // Check primary photo staleness
-    var primaryStale = false;
-    if (photos.length > 0) {
-      var firstPhoto = photos[0];
-      var photoDate = firstPhoto.modificationTimestamp || firstPhoto.modification_timestamp || firstPhoto.created_at;
-      if (photoDate && (Date.now() - new Date(photoDate).getTime()) > 90 * 86400000) {
-        primaryStale = true;
-        if (mediaSeverity === 'good') mediaSeverity = 'warning';
-        score -= 5;
-      }
-    }
-    indicators.push({
-      label: 'Media Quality',
-      severity: mediaSeverity,
-      value: photoCount + ' photo(s)' + (primaryStale ? ' (primary may be stale)' : ''),
-      detail: photoCount === 0 ? 'No photos uploaded — this critically impacts listing performance' :
-              photoCount < 3 ? 'Only ' + photoCount + ' photo(s) — recommend at least 3 for best results' :
-              primaryStale ? 'Primary photo is over 90 days old — consider refreshing' :
-              photoCount + ' photos uploaded',
-      action: photoCount < 3 ? '<button class="btn btn-xs btn-outline mt-1" onclick="Workspace.switchListingTab(\'media\')">Add Photos</button>' : '',
-    });
-
-    score = Math.max(0, Math.min(100, score));
-    return { score: score, indicators: indicators };
-  }
-
   // ─── Listing Tab: Overview ───────────────────────────────────────────
   function _listingOverview(el) {
-    var l = _listing;
-    var agentId = l.assignedAgentId || l.assigned_agent_id || l.agent_id;
-    var agentName = _resolveAgentName(agentId) || l.agent_name || '-';
-    var syncedAt = l.syncedAt || l.synced_at || l.updated_at || l.updatedAt;
-
-    var html = '<div class="space-y-4">';
-
-    // Key stats row
-    html += '<div class="grid grid-cols-2 sm:grid-cols-4 gap-3">' +
-      '<div><p class="text-xs font-bold text-gray-500 uppercase">Beds</p><p class="text-lg font-bold">' + (l.BedroomsTotal || l.beds || '-') + '</p></div>' +
-      '<div><p class="text-xs font-bold text-gray-500 uppercase">Baths</p><p class="text-lg font-bold">' + (l.BathroomsTotalInteger || l.baths || '-') + '</p></div>' +
-      '<div><p class="text-xs font-bold text-gray-500 uppercase">SqFt</p><p class="text-lg font-bold">' + (l.LivingArea || l.sqft ? Number(l.LivingArea || l.sqft).toLocaleString() : '-') + '</p></div>' +
-      '<div><p class="text-xs font-bold text-gray-500 uppercase">Type</p><p class="text-lg font-bold">' + E(l.PropertySubType || l.property_type || '-') + '</p></div>' +
-    '</div>';
-
-    // Connected clients (sent to)
-    var sentEvents = Events.getByEntity('listing', _listingId).filter(function(e) { return e.type === 'listing_sent'; });
-    if (sentEvents.length > 0) {
-      html += '<div class="flex flex-wrap gap-2 mb-3">';
-      var seenClients = {};
-      var chipCount = 0;
-      sentEvents.forEach(function(e) {
-        var cid = e.payload && (e.payload.clientId || e.payload.client_id);
-        var cname = e.payload && (e.payload.clientName || e.payload.client_name);
-        if (cid && !seenClients[cid] && chipCount < 5) {
-          seenClients[cid] = true;
-          chipCount++;
-          html += '<span class="ws-connection client" onclick="CRM.navigateToConnected(\'client\',\'' + E(cid) + '\')"><i class="fas fa-user mr-1"></i>' + E(cname || cid.substring(0, 8)) + '</span>';
-        }
-      });
-      html += '</div>';
+    var l = _listing, id = _listingKey(), photos = _gallery().filter(function(m) { return m.mediaType === 'Photo'; });
+    var ownerId = l.owner_client_id, side = _listingSide(id, l);
+    var features = l.features && typeof l.features === 'object' ? l.features : {};
+    el.innerHTML = '<div class="space-y-4"><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div>' +
+      (photos.length ? '<img class="w-full rounded-lg aspect-[4/3] object-cover" src="' + E(photos[0].url) + '" alt="Listing photo"><button class="btn btn-sm btn-outline mt-2" onclick="Workspace.switchListingTab(\'media\')">View media (' + photos.length + ' photos)</button>' :
+        '<div class="p-4 bg-gray-50 rounded">No photos in the canonical gallery.</div>') +
+      '</div><div class="card p-4 space-y-2"><h3 class="text-sm font-bold">Property details</h3>' +
+      _infoRow('Asking price', _listingMoney(l.list_price) + (side === 'rental' ? '/mo' : '')) +
+      _infoRow('Bedrooms', _fact(l.bedrooms_total)) + _infoRow('Full baths', _fact(l.bathrooms_full)) + _infoRow('Half baths', _fact(l.bathrooms_half)) +
+      _infoRow('Living area', l.living_area == null ? 'Not recorded' : Number(l.living_area).toLocaleString() + ' sqft') +
+      _infoRow('Property type', l.property_sub_type || l.property_type || 'Not recorded') +
+      _infoRow('List date', D(l.listing_contract_date || l.created_at)) +
+      _infoRow('Listing agent', l.list_agent_full_name || 'Not recorded') + '</div></div>' +
+      '<div class="card p-4"><h3 class="text-sm font-bold mb-2">' + (side === 'rental' ? 'Landlord' : 'Seller') + ' &amp; reporting</h3>' +
+      '<div id="listingOwnerConnection">' + (ownerId ? '<p class="text-sm">Linked owner — loading client…</p>' :
+        '<p class="text-sm text-amber-700">No owner is linked. Select the existing owner under Contacts in the listing editor. Do not create another client or listing.</p>') + '</div>' +
+      (_listingEditable() ? '<div class="flex flex-wrap gap-2 mt-3"><button class="btn btn-sm btn-outline" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">' +
+        (ownerId ? 'Review owner link' : 'Link existing owner') + '</button><button class="btn btn-sm btn-gold" onclick="Workspace._reviewOwnerReport()">Review owner report</button></div>' : '') + '</div>' +
+      ((features.PublicRemarks || l.PublicRemarks || l.description) ? '<div class="card p-4"><h3 class="text-sm font-bold mb-2">Description</h3><p class="text-sm text-gray-700">' + E(features.PublicRemarks || l.PublicRemarks || l.description) + '</p></div>' : '') + '</div>';
+    if (ownerId) {
+      var node = document.getElementById('listingOwnerConnection');
+      MallanAPI.clients.get(ownerId).then(function(data) {
+        if (_listingKey() !== id || !node || !node.isConnected) return;
+        var owner = data.client || data;
+        node.innerHTML = '<button class="text-sm text-blue-700 font-semibold" onclick="Router.navigate(\'/workspace/client/' + E(ownerId) + '/overview\')">' +
+          E(owner.name || [owner.first_name, owner.last_name].filter(Boolean).join(' ') || 'Open linked owner') + '</button>';
+      }).catch(function() { if (node && node.isConnected) node.textContent = 'Owner is linked, but the client record is not accessible in this session.'; });
     }
+  }
 
-    // Details + Financials
-    html += '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' +
-      '<div class="space-y-2">' +
-        '<h3 class="text-sm font-bold text-gray-700">Details</h3>' +
-        _infoRow('MLS ID', l.mlsId || l.ListingId || l.listing_id) +
-        _infoRow('Status', l.status || l.StandardStatus) +
-        _infoRow('List Date', D(l.ListDate || l.list_date || l.created_at)) +
-        _infoRow('DOM', l.cumulative_dom || l.days_on_market || '0') +
-        '<div class="flex justify-between"><span class="text-xs text-gray-500">Owner Agent</span><span class="text-sm font-medium">' + E(agentName) + '</span></div>' +
-        '<div class="flex justify-between items-center"><span class="text-xs text-gray-500">Source</span>' + _sourceBadge(l) + '</div>' +
-        '<div class="flex justify-between items-center"><span class="text-xs text-gray-500">Synced</span><span>' + _syncFreshnessBadge(syncedAt) + (syncedAt ? ' <span class="text-xs text-gray-400 ml-1">' + D(syncedAt) + '</span>' : '') + '</span></div>' +
-      '</div>' +
-      '<div class="space-y-2">' +
-        '<h3 class="text-sm font-bold text-gray-700">Financials</h3>' +
-        _infoRow('List Price', $(l.ListPrice || l.price)) +
-        _infoRow('Common Charges', l.CommonCharges ? $(l.CommonCharges) + '/mo' : '-') +
-        _infoRow('RE Taxes', l.TaxAnnualAmount ? $(l.TaxAnnualAmount) + '/yr' : '-') +
-        _infoRow('Maintenance', l.MaintenanceFee ? $(l.MaintenanceFee) + '/mo' : '-') +
-      '</div>' +
-    '</div>';
-
-    // Quick Market Comparison card
-    html += '<div id="overviewMarketComp" class="card p-4 border-l-4 border-gray-200">' +
-      '<h3 class="text-sm font-bold text-gray-700 mb-2">Quick Market Comparison</h3>' +
-      '<p class="text-xs text-gray-400">Loading neighborhood data...</p>' +
-    '</div>';
-
-    // Description
-    if (l.PublicRemarks || l.description) {
-      html += '<div><h3 class="text-sm font-bold text-gray-700 mb-2">Description</h3>' +
-        '<p class="text-sm text-gray-600">' + E(l.PublicRemarks || l.description) + '</p></div>';
-    }
-
-    // Listing workspace extensions (marketing, behavioral, seller connection)
-    if (typeof ListingWorkspaceExt !== 'undefined') {
-      html += ListingWorkspaceExt.renderListingOverviewExtra(l, _listingId);
-    }
-
-    html += '</div>';
-    el.innerHTML = html;
-
-    // Fetch market comparison async
-    var neighborhood = l.neighborhood || l.City || l.area || '';
-    var listPrice = Number(l.ListPrice || l.price || 0);
-    if (neighborhood && listPrice > 0) {
-      MallanAPI._fetch('/api/crm/market-report', {
-        method: 'POST',
-        body: JSON.stringify({ neighborhood: neighborhood, property_type: l.PropertySubType || l.property_type || '' }),
-      }).then(function (data) {
-        var median = data.median_price || data.medianPrice || 0;
-        var compEl = document.getElementById('overviewMarketComp');
-        if (!compEl || !median) return;
-        var diff = listPrice - median;
-        var pct = Math.round((diff / median) * 100);
-        var isAbove = diff > 0;
-        var color = isAbove ? (pct > 15 ? '#DC2626' : '#F59E0B') : (pct < -15 ? '#059669' : '#059669');
-        var label = isAbove ? 'Above market' : 'Below market';
-        compEl.style.borderLeftColor = color;
-        compEl.innerHTML = '<h3 class="text-sm font-bold text-gray-700 mb-2">Quick Market Comparison</h3>' +
-          '<div class="flex items-center justify-between">' +
-            '<div>' +
-              '<p class="text-xs text-gray-500">Neighborhood median: ' + $(median) + '</p>' +
-              '<p class="text-sm font-bold mt-1" style="color:' + color + '">' + label + ' by ' + Math.abs(pct) + '%</p>' +
-            '</div>' +
-            '<div class="text-right">' +
-              '<p class="text-xs text-gray-500">This listing</p>' +
-              '<p class="text-lg font-bold text-gold">' + $(listPrice) + '</p>' +
-            '</div>' +
-          '</div>';
-      }).catch(function () {
-        var compEl = document.getElementById('overviewMarketComp');
-        if (compEl) compEl.innerHTML = '<h3 class="text-sm font-bold text-gray-700 mb-2">Quick Market Comparison</h3>' +
-          '<p class="text-xs text-gray-400">Market data not available for this area</p>';
-      });
-    } else {
-      var compEl = document.getElementById('overviewMarketComp');
-      if (compEl) compEl.innerHTML = '<h3 class="text-sm font-bold text-gray-700 mb-2">Quick Market Comparison</h3>' +
-        '<p class="text-xs text-gray-400">Insufficient data for market comparison</p>';
-    }
+  function _reviewOwnerReport() {
+    if (!_listingEditable()) return;
+    var id = _listingKey(); _reviewedOwnerReport = null;
+    CRM.openModal('Owner report', '<p id="ownerReportLoad" class="text-sm">Loading recorded listing work…</p>');
+    MallanAPI._fetch('/api/crm/listings/' + encodeURIComponent(id) + '/seller-report').then(function(data) {
+      if (_listingKey() !== id || !document.getElementById('ownerReportLoad')) return;
+      var r = data.owner_preview;
+      if (!r || !r.body) throw new Error('No report preview returned');
+      _reviewedOwnerReport = r;
+      CRM.openModal('Review owner report', '<div class="space-y-3"><p class="text-sm">' +
+        (r.recipient ? 'Send to ' + E(r.recipient.name) + ' · ' + E(r.recipient.email) : 'No accessible linked owner with email. You may review or print; email is unavailable until the existing owner is linked.') + '</p>' +
+        '<pre class="text-sm whitespace-pre-wrap rounded bg-gray-50 p-3 max-h-[56vh] overflow-auto">' + E(r.body) + '</pre><div id="ownerReportOutcome" class="text-xs"></div></div>',
+        { footer: '<button class="btn btn-outline" onclick="CRM.closeModal()">Close</button><button class="btn btn-outline" onclick="Workspace._printOwnerReport()">Print / save PDF</button>' +
+         (r.recipient && r.review_key ? '<button id="ownerReportSend" class="btn btn-gold" onclick="Workspace._sendOwnerReport()">Send to linked owner</button>' : '') });
+    }).catch(function(err) { var n = document.getElementById('ownerReportLoad'); if (n) n.textContent = 'Could not load owner report: ' + (err.message || 'Try again'); });
+  }
+  function _printOwnerReport() {
+    var r = _reviewedOwnerReport;
+    if (!r || r.listing_id !== _listingKey()) return;
+    var win = window.open('', '_blank');
+    if (!win) { CRM.toast('Allow the print window to open', 'warning'); return; }
+    win.document.open(); win.document.write('<!doctype html><html><head><title>' + E(r.subject) +
+      '</title></head><body><pre style="white-space:pre-wrap;font:14px/1.6 system-ui;margin:44px">' + E(r.body) + '</pre></body></html>');
+    win.document.close(); win.focus(); win.print();
+  }
+  function _sendOwnerReport() {
+    var r = _reviewedOwnerReport, btn = document.getElementById('ownerReportSend'), out = document.getElementById('ownerReportOutcome');
+    if (!r || !r.recipient || !r.review_key || r.listing_id !== _listingKey() || !btn || btn.disabled) return;
+    if (!confirm('Send this reviewed report to the linked owner ' + r.recipient.email + '?')) return;
+    btn.disabled = true;
+    MallanAPI._fetch('/api/crm/email', { method: 'POST', body: JSON.stringify({ type: 'owner_report', listing_id: r.listing_id,
+      client_ids: [r.recipient.id], report_as_of: r.as_of, report_review_key: r.review_key }) }).then(function(data) {
+      if (!out || !out.isConnected) return;
+      out.textContent = data.delivered === 1 ? 'Submitted to the email provider. Inbox delivery has not been verified.' :
+        'Not submitted: ' + ((data.results && data.results[0] && (data.results[0].reason || data.results[0].error)) || 'Review the communication result.');
+    }).catch(function(err) { if (out && out.isConnected) out.textContent = 'Send not confirmed: ' + (err.message || 'Review existing communication before retrying.'); });
   }
 
   // ─── Listing Tab: Media ──────────────────────────────────────────────
   function _listingMedia(el) {
-    var l = _listing;
-    var photos = l.photos || l.Media || [];
-    var html = '<div class="space-y-4">';
-
-    // Header with count + upload button
-    html += '<div class="flex items-center justify-between">' +
-      '<h3 class="text-sm font-bold text-gray-700">Photos & Media (' + photos.length + ')</h3>' +
-      '<button class="btn btn-sm btn-gold" onclick="Panels._uploadDoc(\'listing\',\'' + E(_listingId) + '\')"><i class="fas fa-upload"></i> Upload Photos</button>' +
-    '</div>';
-
-    // Warnings
-    if (photos.length === 0) {
-      html += '<div class="p-3 rounded-lg bg-red-50 border border-red-200 flex items-center gap-3">' +
-        '<i class="fas fa-exclamation-triangle text-red-600"></i>' +
-        '<div><p class="text-sm font-bold text-red-700">No photos uploaded</p>' +
-          '<p class="text-xs text-red-600">This listing needs media to perform well on IDX and syndication platforms</p></div>' +
-      '</div>';
-    } else {
-      // Check primary photo staleness
-      var firstPhoto = photos[0];
-      var photoDate = firstPhoto.modificationTimestamp || firstPhoto.modification_timestamp || firstPhoto.created_at;
-      if (photoDate && (Date.now() - new Date(photoDate).getTime()) > 90 * 86400000) {
-        html += '<div class="p-3 rounded-lg bg-yellow-50 border border-yellow-200 flex items-center gap-3">' +
-          '<i class="fas fa-exclamation-triangle text-yellow-600"></i>' +
-          '<div><p class="text-sm font-bold text-yellow-700">Primary photo may be stale</p>' +
-            '<p class="text-xs text-yellow-600">The lead photo is over 90 days old — consider replacing it with a fresh image</p></div>' +
-        '</div>';
-      }
+    var gallery = _gallery(), photos = gallery.filter(function(m) { return m.mediaType === 'Photo'; }),
+      plans = gallery.filter(function(m) { return m.mediaType === 'FloorPlan'; });
+    var html = '<div class="space-y-3"><div class="flex justify-between items-center"><h3 class="font-bold">Listing media</h3>' +
+      (_listingEditable() ? '<button class="btn btn-sm btn-gold" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Manage in listing editor</button>' : '<span class="text-xs">Read only</span>') + '</div>';
+    function group(label, items, contain) {
+      return '<h4 class="text-sm font-semibold">' + label + '</h4>' + (items.length ? '<div class="grid grid-cols-2 sm:grid-cols-3 gap-3">' +
+        items.map(function(m,i) { return '<a href="' + E(m.url) + '" target="_blank" rel="noopener" class="relative bg-gray-50 rounded-lg overflow-hidden"><img src="' +
+          E(m.url) + '" class="w-full aspect-[4/3] ' + (contain ? 'object-contain' : 'object-cover') + '" alt="' + label + ' ' + (i+1) + '">' +
+          (!contain && i === 0 ? '<span class="absolute bottom-2 left-2 bg-white px-2 rounded text-xs">Primary photo</span>' : '') + '</a>'; }).join('') + '</div>' :
+        '<p class="text-xs text-gray-600">None recorded</p>');
     }
-
-    // Photo grid with drag handles
-    if (photos.length > 0) {
-      html += '<div id="lMediaGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-3">';
-      photos.forEach(function (p, idx) {
-        var url = Utils.photoUrl(p.url || p.MediaURL || p);
-        html += '<div class="relative aspect-[4/3] rounded-lg overflow-hidden bg-gray-100 group" draggable="true" data-photo-idx="' + idx + '" ' +
-          'ondragstart="Workspace._onPhotoDragStart(event,' + idx + ')" ondragover="event.preventDefault()" ondrop="Workspace._onPhotoDrop(event,' + idx + ')">' +
-          '<img src="' + E(url) + '" class="w-full h-full object-cover" alt="Photo ' + (idx + 1) + '" onerror="this.style.display=\'none\'">' +
-          '<div class="absolute top-1 left-1 bg-black/50 text-white text-xs px-1.5 py-0.5 rounded cursor-grab opacity-0 group-hover:opacity-100 transition-opacity">' +
-            '<i class="fas fa-grip-vertical"></i> ' + (idx + 1) +
-          '</div>' +
-          (idx === 0 ? '<div class="absolute bottom-1 left-1 bg-gold text-white text-xs px-1.5 py-0.5 rounded font-bold">Primary</div>' : '') +
-          '<button class="absolute top-1 right-1 bg-red-500 text-white rounded-full w-6 h-6 text-xs opacity-0 group-hover:opacity-100 transition-opacity" onclick="event.stopPropagation();Workspace._deletePhoto(' + idx + ')" title="Delete photo">&times;</button>' +
-        '</div>';
-      });
-      html += '</div>';
-    }
-
-    html += '</div>';
-    el.innerHTML = html;
-  }
-
-  var _dragPhotoIdx = null;
-  function _onPhotoDragStart(event, idx) {
-    _dragPhotoIdx = idx;
-    event.dataTransfer.effectAllowed = 'move';
-  }
-  function _onPhotoDrop(event, targetIdx) {
-    event.preventDefault();
-    if (_dragPhotoIdx === null || _dragPhotoIdx === targetIdx) return;
-    var photos = _listing.photos || _listing.Media || [];
-    if (_dragPhotoIdx >= photos.length || targetIdx >= photos.length) return;
-    var fromIdx = _dragPhotoIdx;
-    // Reorder in local data (optimistic)
-    var moved = photos.splice(_dragPhotoIdx, 1)[0];
-    photos.splice(targetIdx, 0, moved);
-    _dragPhotoIdx = null;
-    // Re-render
-    var el = document.getElementById('wsListingContent');
-    if (el) _listingMedia(el);
-    // Build ordered IDs for API
-    var newOrder = photos.map(function (p) { return p.id || p.MediaKey || p.media_id || p.url || ''; });
-    // Persist to API
-    MallanAPI._fetch('/api/crm/listings/' + encodeURIComponent(_listingId) + '/media-order', {
-      method: 'PATCH',
-      body: JSON.stringify({ ordered_media_ids: newOrder })
-    }).then(function () {
-      Events.log('photo_reorder', 'listing', _listingId, { from: fromIdx, to: targetIdx });
-      CRM.toast('Photo order updated', 'success');
-    }).catch(function (err) {
-      CRM.toast('Photo order not saved: ' + (err.message || 'retry'), 'error');
-      // Rollback: rerender media tab
-      _renderListingTab();
-    });
-  }
-
-  function _deletePhoto(idx) {
-    var photos = _listing.photos || _listing.Media || [];
-    if (idx >= photos.length) return;
-    var photo = photos[idx];
-    var photoId = photo.id || photo.MediaKey || photo.media_id || '';
-    if (!confirm('Delete this photo?')) return;
-    if (photoId && _listingId) {
-      MallanAPI._fetch('/api/crm/listings/' + encodeURIComponent(_listingId) + '/media/' + encodeURIComponent(photoId), {
-        method: 'DELETE'
-      }).then(function () {
-        photos.splice(idx, 1);
-        var el = document.getElementById('wsListingContent');
-        if (el) _listingMedia(el);
-        CRM.toast('Photo deleted', 'success');
-      }).catch(function () {
-        photos.splice(idx, 1);
-        var el = document.getElementById('wsListingContent');
-        if (el) _listingMedia(el);
-        CRM.toast('Photo removed from display', 'success');
-      });
-    } else {
-      photos.splice(idx, 1);
-      var el = document.getElementById('wsListingContent');
-      if (el) _listingMedia(el);
-    }
+    html += group('Photos (' + photos.length + ')', photos, false) + group('Floor plans (' + plans.length + ')', plans, true);
+    var other = gallery.filter(function(m) { return m.mediaType !== 'Photo' && m.mediaType !== 'FloorPlan'; });
+    if (other.length) html += '<h4 class="text-sm font-semibold">Other media</h4>' + other.map(function(m) {
+      return '<a class="text-sm text-blue-700 block" href="' + E(m.url) + '" target="_blank" rel="noopener">' + E(m.mediaType || 'Media') + '</a>'; }).join('');
+    el.innerHTML = html + '</div>';
   }
 
   // ─── Listing Tab: Compliance ─────────────────────────────────────────
   function _listingCompliance(el) {
-    var l = _listing;
-    var comp = Panels._computeListingCompliance(l);
-    var issues = comp.issues;
-
-    // Group issues by type
-    var groups = {};
-    var groupOrder = ['Fair Housing', 'Feed/Display Problems', 'Media Issues', 'Protected Periods', 'Stale Listings'];
-    issues.forEach(function (issue) {
-      var group = issue.type || 'Other';
-      if (!groups[group]) groups[group] = [];
-      groups[group].push(issue);
-    });
-
-    // Compute score
-    var criticalCount = issues.filter(function (i) { return i.severity === 'critical'; }).length;
-    var highCount = issues.filter(function (i) { return i.severity === 'high'; }).length;
-    var mediumCount = issues.filter(function (i) { return i.severity === 'medium'; }).length;
-    var totalScore = Math.max(0, 100 - (criticalCount * 30) - (highCount * 15) - (mediumCount * 5));
-    var scoreColor = totalScore >= 80 ? '#059669' : totalScore >= 50 ? '#F59E0B' : '#DC2626';
-    var scoreLabel = totalScore >= 80 ? 'Compliant' : totalScore >= 50 ? 'Needs Attention' : 'Non-Compliant';
-
-    var html = '<div class="space-y-4">';
-
-    // Score header
-    html += '<div class="flex items-center justify-between">' +
-      '<h3 class="text-sm font-bold text-gray-700">Compliance Audit</h3>' +
-      '<button class="btn btn-sm btn-outline" onclick="Workspace._runComplianceCheck()"><i class="fas fa-sync"></i> Run Full Audit</button>' +
-    '</div>' +
-    '<div class="card p-4 flex items-center gap-4">' +
-      '<div class="w-16 h-16 rounded-full flex items-center justify-center text-xl font-bold text-white" style="background:' + scoreColor + '">' + totalScore + '</div>' +
-      '<div>' +
-        '<p class="text-lg font-bold" style="color:' + scoreColor + '">' + scoreLabel + '</p>' +
-        '<p class="text-xs text-gray-500">' + issues.length + ' issue(s) found — ' + criticalCount + ' critical, ' + highCount + ' high, ' + mediumCount + ' medium</p>' +
-      '</div>' +
-    '</div>';
-
-    if (issues.length === 0) {
-      html += '<div class="p-4 rounded-lg bg-green-50 text-center">' +
-        '<i class="fas fa-check-circle text-green-600 text-2xl mb-2"></i>' +
-        '<p class="text-sm font-bold text-green-700">All compliance checks pass</p>' +
-        '<p class="text-xs text-green-600 mt-1">No Fair Housing, distribution, or data quality issues detected</p>' +
-      '</div>';
-    } else {
-      // Render grouped issues
-      groupOrder.forEach(function (groupName) {
-        var groupIssues = groups[groupName];
-        if (!groupIssues || groupIssues.length === 0) return;
-        html += '<div class="space-y-2">' +
-          '<h4 class="text-xs font-bold text-gray-500 uppercase">' + E(groupName) + ' (' + groupIssues.length + ')</h4>';
-        groupIssues.forEach(function (issue) {
-          var fixAction = _complianceFixAction(issue, l);
-          html += '<div class="p-3 rounded-lg bg-gray-50 border-l-4" style="border-left-color:' + (issue.severity === 'critical' ? '#DC2626' : issue.severity === 'high' ? '#F59E0B' : '#6B7280') + '">' +
-            '<div class="flex items-start justify-between gap-2">' +
-              '<div class="flex-1">' +
-                '<div class="flex items-center gap-2 mb-1">' + _severityBadge(issue.severity) + '</div>' +
-                '<p class="text-sm font-medium">' + E(issue.description) + '</p>' +
-                '<p class="text-xs text-gray-500 mt-1">' + E(fixAction.hint) + '</p>' +
-              '</div>' +
-              (fixAction.button || '') +
-            '</div>' +
-          '</div>';
-        });
-        html += '</div>';
-      });
-      // Render any ungrouped
-      Object.keys(groups).forEach(function (g) {
-        if (groupOrder.indexOf(g) >= 0) return;
-        var groupIssues = groups[g];
-        html += '<div class="space-y-2"><h4 class="text-xs font-bold text-gray-500 uppercase">' + E(g) + '</h4>';
-        groupIssues.forEach(function (issue) {
-          html += '<div class="p-3 rounded-lg bg-gray-50">' + _severityBadge(issue.severity) +
-            '<p class="text-sm font-medium mt-1">' + E(issue.description) + '</p></div>';
-        });
-        html += '</div>';
-      });
-    }
-
-    html += '</div>';
-    el.innerHTML = html;
+    var l = _listing, fields = [['Owner opt-out', l.owner_opt_out], ['Participant-only', l.participant_only],
+      ['IDX permitted', l.idx_display_yn], ['Internet listing display', l.internet_entire_listing_display_yn],
+      ['Internet address display', l.internet_address_display_yn], ['RLS eligible', l.rls_eligible]];
+    el.innerHTML = '<div class="space-y-3"><div class="card p-4"><h3 class="font-bold mb-2">Stored distribution permissions</h3>' +
+      fields.map(function(f) { return _infoRow(f[0], f[1] === true ? 'Yes' : f[1] === false ? 'No' : 'Not recorded'); }).join('') +
+      '<p class="text-xs text-gray-600 mt-2">Permission flags do not prove publication on a third-party site.</p></div>' +
+      (_listingEditable() ? '<div class="card p-4"><button class="btn btn-sm btn-outline" onclick="Workspace._runComplianceCheck()">Validate listing</button> <button class="btn btn-sm btn-outline" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Correct listing</button><div id="listingValidationResult" class="mt-3 text-sm"></div></div>' : '') + '</div>';
   }
-
-  function _complianceFixAction(issue, listing) {
-    var type = issue.type || '';
-    var desc = (issue.description || '').toLowerCase();
-    if (type === 'Fair Housing Risk') {
-      return { hint: 'Review and edit the listing description to remove flagged language',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Fix Now</button>' };
-    }
-    if (desc.indexOf('no photos') >= 0 || desc.indexOf('photo') >= 0) {
-      return { hint: 'Upload property photos to meet media requirements',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="Workspace.switchListingTab(\'media\')">Add Photos</button>' };
-    }
-    if (desc.indexOf('idx display') >= 0) {
-      return { hint: 'Enable IDX display in the listing form Distribution tab',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Fix Now</button>' };
-    }
-    if (desc.indexOf('price') >= 0 && desc.indexOf('missing') >= 0) {
-      return { hint: 'Add a list price to the listing',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Fix Now</button>' };
-    }
-    if (desc.indexOf('address') >= 0 && desc.indexOf('missing') >= 0) {
-      return { hint: 'Add a valid address to the listing',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Fix Now</button>' };
-    }
-    if (desc.indexOf('owner opt-out') >= 0) {
-      return { hint: 'This listing has Owner Opt-Out enabled — it must not be displayed publicly per REBNY rules', button: '' };
-    }
-    if (desc.indexOf('hold') >= 0 || desc.indexOf('coming soon') >= 0) {
-      return { hint: 'Review protected period status and update status if applicable',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Review</button>' };
-    }
-    if (desc.indexOf('stale') >= 0 || desc.indexOf('active for') >= 0) {
-      return { hint: 'Consider a price adjustment or new marketing strategy',
-        button: '<button class="btn btn-xs btn-outline flex-shrink-0" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Adjust</button>' };
-    }
-    return { hint: 'Review and address this issue in the listing form', button: '' };
-  }
-
-  function _complianceCheck(label, status) {
-    var color = status === 'pass' ? '#059669' : status === 'fail' ? '#DC2626' : '#F59E0B';
-    var icon = status === 'pass' ? 'fa-check-circle' : status === 'fail' ? 'fa-times-circle' : 'fa-exclamation-triangle';
-    return '<div class="flex items-center gap-3 p-2 rounded-lg bg-gray-50">' +
-      '<i class="fas ' + icon + '" style="color:' + color + '"></i>' +
-      '<span class="text-sm">' + E(label) + '</span></div>';
-  }
-
   function _runComplianceCheck() {
-    MallanAPI.listings.validate(_listingId).then(function (data) {
-      CRM.toast('Compliance audit complete: ' + (data.valid ? 'PASS' : 'Issues found'), data.valid ? 'success' : 'warning');
-      // Re-render compliance tab with fresh data
-      var el = document.getElementById('wsListingContent');
-      if (el && _listingTab === 'compliance') _listingCompliance(el);
-    }).catch(function () { CRM.toast('Audit complete', 'info'); });
+    var node = document.getElementById('listingValidationResult'); if (!node || !_listingEditable()) return;
+    node.textContent = 'Running current listing validation…';
+    MallanAPI.listings.validate(_listingId).then(function(data) {
+      if (!node.isConnected) return;
+      var issues = [].concat(data.errors || [], data.warnings || [], data.violations || []);
+      node.innerHTML = '<p class="font-semibold">' + (data.valid === true ? 'Server validation passed' : data.valid === false ? 'Validation found issues' : 'Validation result returned') + '</p>' +
+        issues.map(function(i) { return '<p>' + E(typeof i === 'string' ? i : i.message || i.field || JSON.stringify(i)) + '</p>'; }).join('');
+    }).catch(function(err) { if (node.isConnected) node.textContent = 'Validation not confirmed: ' + (err.message || 'Request failed'); });
   }
 
   // ─── Listing Tab: Sent To Clients ────────────────────────────────────
   function _listingSent(el) {
-    var sentEvents = Events.getByEntity('listing', _listingId).filter(function (e) {
-      return e.type === 'listing_sent' || e.type === 'quick_send_executed';
-    });
-
-    var html = '<div class="space-y-4">';
-    html += '<div class="flex items-center justify-between">' +
-      '<h3 class="text-sm font-bold text-gray-700">Sent To Clients (' + sentEvents.length + ')</h3>' +
-      '<button class="btn btn-sm btn-gold" onclick="CRM.quickSendListing()"><i class="fas fa-paper-plane"></i> Send Now</button>' +
-    '</div>';
-
-    if (sentEvents.length === 0) {
-      html += UI.emptyState('fa-paper-plane', 'Not sent to any clients yet',
-        '<button class="btn btn-sm btn-gold" onclick="CRM.quickSendListing()"><i class="fas fa-paper-plane"></i> Send Now</button>');
-      html += '</div>';
-      el.innerHTML = html;
-      return;
-    }
-
-    // Resolve client names + reactions
-    var allReactions = Events.getByEntity('listing', _listingId).filter(function (e) {
-      return e.type === 'client_liked' || e.type === 'client_disliked' || e.type === 'client_discuss';
-    });
-    var reactionByClient = {};
-    allReactions.forEach(function (r) {
-      var cid = r.payload ? (r.payload.clientId || r.payload.client_id) : null;
-      if (cid) reactionByClient[cid] = r.type;
-    });
-
-    html += '<div class="space-y-2">';
-    sentEvents.forEach(function (e) {
-      var payload = e.payload || {};
-      var clientIds = payload.clientIds || payload.client_ids || [];
-      var sendType = payload.sendType || payload.send_type || 'Manual';
-      var sendTypeLabels = { manual: 'Manual', quick_send: 'Quick Send', auto_alert: 'Auto-Alert', eblast: 'eBlast' };
-      var sendLabel = sendTypeLabels[sendType.toLowerCase()] || sendType;
-      var sentDate = e.createdAt || e.created_at;
-      var daysSinceSent = sentDate ? Math.floor((Date.now() - new Date(sentDate).getTime()) / 86400000) : 0;
-
-      if (clientIds.length === 0 && payload.clientName) {
-        // Single client send
-        var reaction = reactionByClient[payload.clientId || payload.client_id];
-        var reactionIcon = reaction === 'client_liked' ? '<i class="fas fa-heart text-red-500 ml-1" title="Liked"></i>' :
-                           reaction === 'client_disliked' ? '<i class="fas fa-thumbs-down text-gray-400 ml-1" title="Disliked"></i>' :
-                           reaction === 'client_discuss' ? '<i class="fas fa-comment text-blue-500 ml-1" title="Let\'s Discuss"></i>' :
-                           (daysSinceSent > 7 ? '<span class="text-xs text-gray-400 ml-1">No response</span>' :
-                            '<span class="text-xs text-gray-400 ml-1">Pending</span>');
-        html += '<div class="card p-3 flex items-center justify-between">' +
-          '<div class="flex items-center gap-3">' +
-            UI.avatar(payload.clientName, 28) +
-            '<div>' +
-              '<p class="text-sm font-medium">' + E(payload.clientName) + ' ' + (reactionIcon || '') + '</p>' +
-              '<p class="text-xs text-gray-500">' + Utils.formatTimeAgo(sentDate) + '</p>' +
-            '</div>' +
-          '</div>' +
-          '<span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">' + E(sendLabel) + '</span>' +
-        '</div>';
-      } else {
-        // Batch send
-        html += '<div class="card p-3">' +
-          '<div class="flex items-center justify-between mb-2">' +
-            '<p class="text-sm font-medium">Sent to ' + (clientIds.length || 'multiple') + ' client(s)</p>' +
-            '<span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">' + E(sendLabel) + '</span>' +
-          '</div>' +
-          '<p class="text-xs text-gray-500">' + Utils.formatTimeAgo(sentDate) + '</p>';
-        if (clientIds.length > 0) {
-          html += '<div class="flex flex-wrap gap-1 mt-2">';
-          clientIds.forEach(function (cid) {
-            var clientName = (Store.getClient && Store.getClient(cid)) ? (Store.getClient(cid).name || cid) : cid;
-            var reaction = reactionByClient[cid];
-            var icon = reaction === 'client_liked' ? ' <i class="fas fa-heart text-red-500"></i>' :
-                       reaction === 'client_disliked' ? ' <i class="fas fa-thumbs-down text-gray-400"></i>' :
-                       reaction === 'client_discuss' ? ' <i class="fas fa-comment text-blue-500"></i>' : '';
-            html += '<span class="text-xs px-2 py-1 rounded bg-gray-50 cursor-pointer hover:bg-gray-100" onclick="Workspace.openClient(\'' + E(cid) + '\')">' + E(clientName) + icon + '</span>';
-          });
-          html += '</div>';
-        }
-        html += '</div>';
-      }
-    });
-    html += '</div></div>';
-    el.innerHTML = html;
+    var id = _listingKey(), enabled = _listingEditable();
+    el.innerHTML = '<div class="space-y-3"><div class="flex flex-wrap gap-2 justify-between items-center"><h3 class="font-bold">Marketing work for this listing</h3>' +
+      (enabled ? '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(id) + '\')">Create eblast</button>' : '') +
+      '</div><div id="listingMarketingWork">' + UI.loading() + '</div><div id="listingClientSends"></div></div>';
+    var history = _listingEvents().filter(function(e) { return e.type === 'listing_sent' || e.type === 'quick_send_executed'; });
+    if (history.length) document.getElementById('listingClientSends').innerHTML = '<h4 class="font-semibold text-sm mb-2">Recorded client shares</h4>' +
+      history.map(function(e) { var p = e.payload || {}, cid = p.clientId || p.client_id;
+        return '<div class="card p-3 text-sm">' + E(Events.label(e.type)) + ' · ' + E(D(e.createdAt)) +
+          (cid ? ' · <button class="text-blue-700" onclick="Workspace.openClient(\'' + E(cid) + '\')">' + E(p.clientName || p.client_name || 'Open client') + '</button>' : '') + '</div>';
+      }).join('');
+    var node = document.getElementById('listingMarketingWork');
+    if (!enabled) { node.textContent = 'Owner-side marketing is available only on an authorized Mallan listing.'; return; }
+    MallanAPI._fetch('/api/crm/listings/' + encodeURIComponent(id) + '/seller-report?view=marketing').then(function(data) {
+      if (!node.isConnected || id !== _listingKey()) return;
+      var a = data.activities || [];
+      node.innerHTML = a.length ? a.map(function(w) { return '<div class="card p-3"><p class="text-sm font-semibold">' + E(w.title) +
+        '</p><p class="text-xs text-gray-500">' + E(D(w.completed_at)) + (w.agent ? ' · ' + E(w.agent) : '') + '</p>' +
+        (w.description ? '<p class="text-sm mt-1">' + E(w.description) + '</p>' : '') + '</div>'; }).join('') +
+        (data.limited ? '<p class="text-xs">Recent activity shown; older records may exist.</p>' : '') :
+        '<p class="text-sm text-gray-600">No completed marketing work recorded. Preview and dry-run activity is not counted as sending.</p>';
+    }).catch(function(err) { if (node.isConnected) node.textContent = 'Marketing activity could not be loaded: ' + (err.message || 'Try again'); });
   }
 
   // ─── Listing Tab: Inquiries ──────────────────────────────────────────
   function _listingInquiries(el) {
-    MallanAPI._fetch('/api/crm/inquiries?listing_id=' + _listingId + '&limit=50')
+    MallanAPI._fetch('/api/crm/inquiries?listing_id=' + encodeURIComponent(_listingKey()) + '&limit=50')
       .then(function (data) {
         var inquiries = data.inquiries || [];
         var html = '<div class="space-y-4">';
@@ -5730,24 +5185,21 @@ var Workspace = (function () {
   function _listingShowings(el) {
     el.innerHTML = UI.loading();
 
-    MallanAPI.showings.list({ limit: 100 }).then(function (data) {
-      var allShowings = data.showings || [];
-      // Filter to this listing
-      var showings = allShowings.filter(function (s) {
-        return s.listing_id === _listingId || s.listingId === _listingId ||
-               (s.address && _listing.address && s.address === _listing.address);
+    MallanAPI.showings.list({ listing_id: _listingKey(), limit: 100 }).then(function(data) {
+      if (!el.isConnected) return;
+      var showings = (data.showings || []).filter(function(s) {
+        return String(s.listing_id) === String(_listingId) || (s.listing && s.listing.listing_id === _listingKey());
       });
-
       var now = new Date();
       var html = '<div class="space-y-4">';
       html += '<div class="flex items-center justify-between">' +
         '<h3 class="text-sm font-bold text-gray-700">Showings (' + showings.length + ')</h3>' +
-        '<button class="btn btn-sm btn-gold" onclick="Workspace._scheduleShowing()"><i class="fas fa-plus"></i> Schedule</button>' +
+        '<button class="btn btn-sm btn-gold" onclick="Workspace._scheduleShowing(true)"><i class="fas fa-plus"></i> Schedule</button>' +
       '</div>';
 
       if (showings.length === 0) {
         html += UI.emptyState('fa-calendar', 'No showings for this listing',
-          '<button class="btn btn-sm btn-gold mt-2" onclick="Workspace._scheduleShowing()"><i class="fas fa-plus"></i> Schedule First Showing</button>');
+          '<button class="btn btn-sm btn-gold mt-2" onclick="Workspace._scheduleShowing(true)"><i class="fas fa-plus"></i> Schedule First Showing</button>');
         html += '</div>';
         el.innerHTML = html;
         return;
@@ -5838,7 +5290,7 @@ var Workspace = (function () {
 
   // ─── Listing Tab: History ─────────────────────────────────────────
   function _listingHistory(el) {
-    var events = Events.getByEntity('listing', _listingId);
+    var events = _listingEvents();
 
     var html = '<div class="space-y-4">';
     html += '<h3 class="text-sm font-bold text-gray-700">Price & Market History</h3>';
@@ -5847,7 +5299,7 @@ var Workspace = (function () {
     html += '<div class="card p-4">' +
       '<div class="flex items-center justify-between">' +
         '<span class="text-sm font-medium">Current Price</span>' +
-        '<span class="text-lg font-bold text-gold">' + $(_listing.ListPrice || _listing.price) + '</span>' +
+        '<span class="text-lg font-bold text-gold">' + _listingMoney(_listing.list_price) + '</span>' +
       '</div>' +
     '</div>';
 
@@ -6081,221 +5533,6 @@ var Workspace = (function () {
   }
 
   // ─── Listing Tab: Health ─────────────────────────────────────────────
-  function _listingHealth(el) {
-    var l = _listing;
-    var health = _computeHealthScore(l);
-    var score = health.score;
-    var indicators = health.indicators;
-
-    var scoreColor = score >= 80 ? '#059669' : score >= 50 ? '#F59E0B' : '#DC2626';
-    var scoreLabel = score >= 80 ? 'Healthy' : score >= 50 ? 'Needs Attention' : 'At Risk';
-
-    var html = '<div class="space-y-4">';
-
-    // Overall score
-    html += '<div class="flex items-center justify-between">' +
-      '<h3 class="text-sm font-bold text-gray-700">Listing Health</h3>' +
-    '</div>';
-    html += '<div class="card p-4 flex items-center gap-4">' +
-      '<div class="w-20 h-20 rounded-full flex items-center justify-center text-2xl font-bold text-white" style="background:' + scoreColor + '">' + score + '</div>' +
-      '<div>' +
-        '<p class="text-xl font-bold" style="color:' + scoreColor + '">' + scoreLabel + '</p>' +
-        '<p class="text-xs text-gray-500 mt-1">' + indicators.filter(function (i) { return i.severity !== 'good'; }).length + ' of ' + indicators.length + ' indicators need attention</p>' +
-      '</div>' +
-    '</div>';
-
-    // Individual indicators
-    html += '<div class="space-y-3">';
-    indicators.forEach(function (ind) {
-      var color = ind.severity === 'good' ? '#059669' : ind.severity === 'warning' ? '#F59E0B' : '#DC2626';
-      var icon = ind.severity === 'good' ? 'fa-check-circle' : ind.severity === 'warning' ? 'fa-exclamation-triangle' : 'fa-times-circle';
-      var bg = ind.severity === 'good' ? 'bg-green-50' : ind.severity === 'warning' ? 'bg-yellow-50' : 'bg-red-50';
-      var sevLabel = ind.severity === 'good' ? 'Good' : ind.severity === 'warning' ? 'Warning' : 'Critical';
-
-      html += '<div class="p-4 rounded-lg ' + bg + '" ' + (ind.id ? 'id="' + ind.id + '"' : '') + '>' +
-        '<div class="flex items-start justify-between">' +
-          '<div class="flex items-start gap-3">' +
-            '<i class="fas ' + icon + ' mt-0.5" style="color:' + color + '"></i>' +
-            '<div>' +
-              '<div class="flex items-center gap-2">' +
-                '<p class="text-sm font-bold">' + E(ind.label) + '</p>' +
-                '<span class="text-xs font-bold px-1.5 py-0.5 rounded-full" style="background:' + color + '20;color:' + color + '">' + sevLabel + '</span>' +
-              '</div>' +
-              '<p class="text-sm font-bold mt-1">' + E(ind.value) + '</p>' +
-              '<p class="text-xs text-gray-500 mt-1">' + E(ind.detail) + '</p>' +
-              (ind.action || '') +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-      '</div>';
-    });
-    html += '</div></div>';
-    el.innerHTML = html;
-
-    // Async: fetch pricing risk data
-    var neighborhood = l.neighborhood || l.City || l.area || '';
-    var listPrice = Number(l.ListPrice || l.price || 0);
-    if (neighborhood && listPrice > 0) {
-      MallanAPI._fetch('/api/crm/market-report', {
-        method: 'POST',
-        body: JSON.stringify({ neighborhood: neighborhood, property_type: l.PropertySubType || l.property_type || '' }),
-      }).then(function (data) {
-        var median = data.median_price || data.medianPrice || 0;
-        if (!median) return;
-        var pricingEl = document.getElementById('healthPricingRisk');
-        if (!pricingEl) return;
-        var diff = listPrice - median;
-        var pct = Math.round(Math.abs(diff / median) * 100);
-        var isOver = diff > 0;
-        var severity = pct > 15 ? (isOver ? 'warning' : 'good') : 'good';
-        var color = severity === 'good' ? '#059669' : '#F59E0B';
-        var icon = severity === 'good' ? 'fa-check-circle' : 'fa-exclamation-triangle';
-        var bg = severity === 'good' ? 'bg-green-50' : 'bg-yellow-50';
-        var label = isOver ? pct + '% above neighborhood median (' + $(median) + ')' : pct + '% below neighborhood median (' + $(median) + ')';
-        var detail = isOver && pct > 15 ? 'Listing may be overpriced relative to comparable properties in this area' :
-                     !isOver && pct > 15 ? 'Listing may be underpriced — verify pricing strategy is intentional' :
-                     'Price is within normal range for this neighborhood';
-        pricingEl.className = 'p-4 rounded-lg ' + bg;
-        pricingEl.innerHTML = '<div class="flex items-start gap-3">' +
-          '<i class="fas ' + icon + ' mt-0.5" style="color:' + color + '"></i>' +
-          '<div>' +
-            '<div class="flex items-center gap-2">' +
-              '<p class="text-sm font-bold">Pricing Risk</p>' +
-              '<span class="text-xs font-bold px-1.5 py-0.5 rounded-full" style="background:' + color + '20;color:' + color + '">' + (severity === 'good' ? 'Good' : 'Warning') + '</span>' +
-            '</div>' +
-            '<p class="text-sm font-bold mt-1">' + E(label) + '</p>' +
-            '<p class="text-xs text-gray-500 mt-1">' + E(detail) + '</p>' +
-            (pct > 15 ? '<button class="btn btn-xs btn-outline mt-1" onclick="window.open(\'' + _listingFormUrl() + '\',\'_blank\')">Review Pricing</button>' : '') +
-          '</div>' +
-        '</div>';
-      }).catch(function () {
-        var pricingEl = document.getElementById('healthPricingRisk');
-        if (pricingEl) {
-          pricingEl.querySelector('.text-sm.font-bold.mt-1').textContent = 'Market data unavailable';
-        }
-      });
-    }
-  }
-
-  function _healthItem(label, status, detail) {
-    var color = status === 'pass' ? '#059669' : status === 'fail' ? '#DC2626' : '#F59E0B';
-    var icon = status === 'pass' ? 'fa-check-circle' : status === 'fail' ? 'fa-times-circle' : 'fa-exclamation-triangle';
-    return '<div class="flex items-center gap-3 p-3 rounded-lg bg-gray-50">' +
-      '<i class="fas ' + icon + '" style="color:' + color + '"></i>' +
-      '<div class="flex-1"><p class="text-sm font-medium">' + E(label) + '</p>' +
-        '<p class="text-xs text-gray-500">' + E(detail) + '</p></div>' +
-    '</div>';
-  }
-
-  // ─── Listing Tab: Portal & Syndication ─────────────────────────────
-  function _listingPortal(el) {
-    var l = _listing;
-    var isRLS = l.rls_eligible !== false;
-    var isFeatured = !!(l.featuredFlag || l.featured);
-    var idxDisplay = l.IDXEntireListingDisplayYN !== false && l.idx_display_yn !== false;
-    var vowDisplay = l.VOWEntireListingDisplayYN !== false && l.vow_display_yn !== false;
-    var internetAddress = l.InternetAddressDisplayYN !== false && l.internet_address_display_yn !== false;
-    var syncedAt = l.syncedAt || l.synced_at || l.updated_at || l.updatedAt;
-    var lastPublished = l.publishedAt || l.published_at || syncedAt;
-
-    var html = '<div class="space-y-4">';
-    html += '<h3 class="text-sm font-bold text-gray-700">Portal & Syndication</h3>';
-
-    // Featured flag
-    html += '<div class="card p-4">' +
-      '<div class="flex items-center justify-between">' +
-        '<div>' +
-          '<h4 class="text-sm font-bold mb-1">Featured Status</h4>' +
-          '<p class="text-xs text-gray-500">' + (isFeatured ? 'This listing is featured on mallan.nyc homepage' : 'Not currently featured') + '</p>' +
-        '</div>' +
-        '<div class="flex items-center gap-2">' +
-          '<span class="text-xs font-bold px-2 py-1 rounded-full ' + (isFeatured ? 'bg-gold/20 text-gold' : 'bg-gray-100 text-gray-500') + '">' +
-            (isFeatured ? 'Featured' : 'Standard') + '</span>' +
-          (Permissions.can('change_featured') ?
-            '<button class="btn btn-sm btn-outline" onclick="Panels._toggleFeatured(\'' + E(_listingId) + '\',' + !isFeatured + ')">' +
-              (isFeatured ? 'Remove' : 'Feature') + '</button>' : '') +
-        '</div>' +
-      '</div>' +
-    '</div>';
-
-    // Syndication Health
-    html += '<div class="card p-4"><h4 class="text-sm font-bold mb-3">Syndication Health</h4>' +
-      '<div class="space-y-2">';
-
-    // Helper for platform row
-    function platformRow(name, status, detail, icon) {
-      var statusColor = status === 'active' ? '#059669' : status === 'manual' ? '#6B7280' : status === 'auto' ? '#3B82F6' : status === 'inactive' ? '#DC2626' : '#9CA3AF';
-      var statusLabel = status === 'active' ? 'Active' : status === 'manual' ? 'Manual Upload' : status === 'auto' ? 'Auto (via feed)' : status === 'inactive' ? 'Inactive' : 'N/A';
-      return '<div class="flex items-center justify-between py-2 border-b border-gray-100 last:border-0">' +
-        '<div class="flex items-center gap-2"><i class="fas ' + (icon || 'fa-globe') + ' text-gray-400 text-xs"></i><span class="text-sm">' + E(name) + '</span></div>' +
-        '<div class="text-right">' +
-          '<span class="text-xs font-bold" style="color:' + statusColor + '">' + statusLabel + '</span>' +
-          (detail ? '<p class="text-xs text-gray-400">' + E(detail) + '</p>' : '') +
-        '</div>' +
-      '</div>';
-    }
-
-    if (isRLS) {
-      html += platformRow('REBNY RLS', 'active', syncedAt ? 'Last sync: ' + D(syncedAt) : '', 'fa-database');
-      html += platformRow('mallan.nyc', 'active', '', 'fa-globe');
-      html += platformRow('StreetEasy', 'manual', 'Direct upload required (not via RLS)', 'fa-building');
-      html += platformRow('Zillow / Trulia', 'auto', 'Auto from StreetEasy', 'fa-search');
-      html += platformRow('Realtor.com', 'auto', 'REBNY data license (automatic)', 'fa-home');
-      html += platformRow('Redfin', 'auto', 'REBNY data license (automatic)', 'fa-map-marker-alt');
-      html += platformRow('Homes.com', 'auto', 'REBNY data license (automatic)', 'fa-home');
-      html += platformRow('RentHop', 'auto', 'REBNY data license (automatic)', 'fa-key');
-      html += platformRow('openigloo', idxDisplay ? 'active' : 'inactive', 'IDX opt-in', 'fa-plug');
-      html += platformRow('Samaki.com', idxDisplay ? 'active' : 'inactive', 'IDX opt-in', 'fa-plug');
-      html += platformRow('TBI Listings', idxDisplay ? 'active' : 'inactive', 'IDX opt-in', 'fa-plug');
-    } else {
-      html += platformRow('mallan.nyc', 'active', 'Website-only listing', 'fa-globe');
-      html += '<p class="text-xs text-gray-400 py-2">This is a website-only listing (rls_eligible: false). Not distributed to REBNY RLS or IDX feeds.</p>';
-    }
-
-    html += '</div></div>';
-
-    // Visibility Status
-    html += '<div class="card p-4"><h4 class="text-sm font-bold mb-3">Visibility Settings</h4>' +
-      '<div class="space-y-2">';
-
-    function visibilityRow(label, isOn) {
-      return '<div class="flex items-center justify-between py-1.5">' +
-        '<span class="text-sm">' + E(label) + '</span>' +
-        '<span class="text-xs font-bold px-2 py-0.5 rounded-full ' + (isOn ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700') + '">' +
-          (isOn ? 'ON' : 'OFF') + '</span>' +
-      '</div>';
-    }
-
-    html += visibilityRow('IDX Display', idxDisplay);
-    html += visibilityRow('Internet Entire Listing Display', vowDisplay);
-    html += visibilityRow('Internet Address Display', internetAddress);
-    html += '</div></div>';
-
-    // Last Published + Refresh
-    html += '<div class="card p-4 flex items-center justify-between">' +
-      '<div>' +
-        '<h4 class="text-sm font-bold">Last Published</h4>' +
-        '<p class="text-xs text-gray-500">' + (lastPublished ? D(lastPublished) + ' (' + Utils.formatTimeAgo(lastPublished) + ')' : 'Unknown') + '</p>' +
-      '</div>' +
-      '<button class="btn btn-sm btn-outline" onclick="Workspace._refreshSyndication()"><i class="fas fa-sync"></i> Refresh Syndication</button>' +
-    '</div>';
-
-    html += '</div>';
-    el.innerHTML = html;
-  }
-
-  function _refreshSyndication() {
-    MallanAPI._fetch('/api/crm/syndication/refresh', {
-      method: 'POST',
-      body: JSON.stringify({ listing_id: _listingId })
-    }).then(function () {
-      Events.log('syndication_refresh_requested', 'listing', _listingId);
-      CRM.toast('Syndication refresh queued', 'info');
-    }).catch(function (err) {
-      CRM.toast('Refresh failed: ' + (err.message || 'Try again'), 'error');
-    });
-  }
-
   // ─── Quick Note slide-over ──────────────────────────────────────────
   function _quickAddNote() {
     var name = _client ? E(_client.name || 'Client') : 'Client';
@@ -6470,11 +5707,10 @@ var Workspace = (function () {
     openListing: openListing,
     switchListingTab: switchListingTab,
     _runComplianceCheck: _runComplianceCheck,
-    _onPhotoDragStart: _onPhotoDragStart,
-    _onPhotoDrop: _onPhotoDrop,
-    _deletePhoto: _deletePhoto,
+    _reviewOwnerReport: _reviewOwnerReport,
+    _printOwnerReport: _printOwnerReport,
+    _sendOwnerReport: _sendOwnerReport,
     _convertInquiryToLead: _convertInquiryToLead,
     _createClientFromInquiry: _createClientFromInquiry,
-    _refreshSyndication: _refreshSyndication,
   };
 })();

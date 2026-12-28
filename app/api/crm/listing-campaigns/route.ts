@@ -27,7 +27,9 @@
 // This route never imports contacts and — with the env flag unset — never sends.
 
 import { NextRequest, NextResponse } from "next/server";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
+import { CAPABILITY_LISTING_SELECT, listingCapabilities, CAPABILITY_DENIED } from "@/lib/auth/listing-capabilities";
+import { filterSuppressedEmails } from "@/lib/email/suppression";
 import prisma from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { requireAgentOrBroker, isAuthError } from "@/lib/auth";
@@ -37,6 +39,7 @@ import { scanRecordForFairHousing } from "@/lib/compliance/rls-enforcement";
 // longer imported here: the distribution decision now lives entirely inside
 // `evaluateCampaignDistributionGate`, so this route holds no gate logic of its own.
 import { evaluateCampaignDistributionGate } from "@/lib/compliance/campaign-distribution-gate";
+import { checkFeeDisclosure, isDisplayReadyStatus } from "@/lib/crm/fee-disclosure";
 import { dbListingToPublicDTO, type DbListing } from "@/lib/idx/db-to-public-dto";
 import { listingAttribution } from "@/lib/idx/public-attribution";
 import { investorListingEmail, type InvestorListingEmailData } from "@/lib/email/templates";
@@ -56,16 +59,20 @@ const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "https://mallan.nyc";
 const MAX_CAMPAIGN_RECIPIENTS = Number(process.env.CAMPAIGN_MAX_RECIPIENTS || "250");
 const THROTTLE_MS = Number(process.env.CAMPAIGN_THROTTLE_MS || "250");
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Vercel's existing API limit is 30s. Process at most ten SMTP attempts and
+// stop between recipients after this budget, leaving time for outcome writes.
+// One reviewed campaign remains one campaign; no new queue, schema or service.
+const LIVE_BATCH_SIZE = 10;
+const LIVE_SEND_WINDOW_MS = 18_000;
+const RUN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type CampaignMode = "preview" | "dry_run" | "test" | "live";
 const MODES: CampaignMode[] = ["preview", "dry_run", "test", "live"];
 
-// Fields dbListingToPublicDTO reads, plus the gate columns. `agent_id` and `owner_client_id` are deliberately NOT selected: the DTO does not read them (whose listing it is comes from the listing id
-// and `rls_eligible`, lib/listings/mallan-source-identity.ts, the same way app/api/agents/[slug]/listings/route.ts does it), and `syncAgentHistory` writes `agent_id` onto third-party Cotality
-// rows too (list-side AND buyer-side matches), so there is nothing to gain by fetching them.
+// Public DTO fields plus the canonical capability and distribution gates.
 const LISTING_SELECT = {
   id: true,
-  listing_id: true,
+  ...CAPABILITY_LISTING_SELECT,
   mls_id: true,
   status: true,
   listing_type: true,
@@ -83,7 +90,6 @@ const LISTING_SELECT = {
   media: true,
   list_agent_full_name: true,
   list_office_name: true,
-  rls_eligible: true,
   idx_display_yn: true,
   internet_entire_listing_display_yn: true,
   internet_address_display_yn: true,
@@ -122,16 +128,6 @@ const LISTING_SELECT = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Adapter so the pure, DB-free `filterSuppressedRecipients` (which types its db
-// arg minimally for testability) accepts the real Prisma client without a
-// parameter-variance clash.
-const leadFinder = () => ({
-  lead: {
-    findMany: (args: unknown) =>
-      prisma.lead.findMany(args as Prisma.LeadFindManyArgs) as unknown as Promise<{ email: string }[]>,
-  },
-});
-
 /** Normalize + de-duplicate a recipient list server-side (never trust the client). */
 function normalizeRecipients(raw: unknown): {
   clean: CampaignRecipient[];
@@ -150,12 +146,99 @@ function normalizeRecipients(raw: unknown): {
     if (!EMAIL_RE.test(email)) { invalid++; continue; }
     if (seen.has(email)) { duplicate++; continue; }
     seen.add(email);
-    clean.push({ email, name: name || email.split("@")[0] });
+    const clientId = String((r as { clientId?: unknown })?.clientId ?? "");
+    clean.push({ email, name: name || email.split("@")[0], ...(clientId ? { clientId } : {}) });
   }
   return { clean, received: arr.length, duplicate, invalid };
 }
 
+type CampaignDb = Pick<Prisma.TransactionClient, "auditEvent">;
+type BatchProgress = { offset: number; sent: number; failed: number; skipped: number };
+const EMPTY_PROGRESS: BatchProgress = { offset: 0, sent: 0, failed: 0, skipped: 0 };
+const obj = (x: unknown): Record<string, unknown> => x && typeof x === "object" && !Array.isArray(x) ? x as Record<string, unknown> : {};
+const nonnegativeInt = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+
+function auditRow(db: CampaignDb, listingId: string, action: string, key: string, value: string) {
+  return db.auditEvent.findFirst({
+    where: { entity_type: "listing", entity_id: listingId, action, changes: { path: [key], equals: value } },
+    select: { id: true, changes: true, user_id: true }, orderBy: { id: "desc" },
+  });
+}
+
+/** Only a verified completed batch can advance the exact same reviewed run.
+ * A started-but-unconfirmed chunk is never replayed (unknown SMTP outcomes).
+ */
+async function batchProgress(db: CampaignDb, listingId: string, runId: string, total: number): Promise<BatchProgress | null> {
+  const [start, done] = await Promise.all([
+    auditRow(db, listingId, "email:campaign_batch_started", "campaign_id", runId),
+    auditRow(db, listingId, "email:campaign_batch_completed", "campaign_id", runId),
+  ]);
+  const a = obj(start?.changes), b = obj(done?.changes);
+  if (!start || !done || typeof a.batch_id !== "string" || a.batch_id !== b.batch_id ||
+      !nonnegativeInt(a.offset) || !nonnegativeInt(b.offset) || a.offset !== b.offset ||
+      !nonnegativeInt(b.next_offset) || b.next_offset <= a.offset || b.next_offset > total ||
+      !nonnegativeInt(b.sent) || !nonnegativeInt(b.failed) || !nonnegativeInt(b.skipped) ||
+      b.sent + b.failed + b.skipped !== b.next_offset) return null;
+  return { offset: b.next_offset, sent: b.sent, failed: b.failed, skipped: b.skipped };
+}
+
+type PendingLiveRun = { id: string | null; actor: string; changes: Record<string, unknown> };
+
+// One unfinished run per listing. Historical completed hash-based runs remain
+// closed; unknown starts fail closed, never create a second delivery authority.
+async function pendingLiveRun(db: CampaignDb, listingId: string): Promise<PendingLiveRun | null> {
+  const start = await auditRow(db, listingId, "email:campaign_started", "mode", "live");
+  if (!start) return null;
+  const c = obj(start.changes);
+  const historicalId = typeof c.campaign_id === "string" ? c.campaign_id : null;
+  if (historicalId && await auditRow(db, listingId, "email:campaign_completed", "campaign_id", historicalId)) return null;
+  return { id: historicalId && RUN_ID_RE.test(historicalId) ? historicalId : null,
+    actor: String(start.user_id ?? ""), changes: c };
+}
+
+async function progressForPending(db: CampaignDb, listingId: string, pending: PendingLiveRun, fingerprint: string, total: number) {
+  if (!pending.id || pending.changes.content_fingerprint !== fingerprint || pending.changes.reviewed_count !== total) return null;
+  return batchProgress(db, listingId, pending.id, total);
+}
+
+async function incompleteSameReview(db: CampaignDb, listingId: string, fingerprint: string, total: number) {
+  const pending = await pendingLiveRun(db, listingId);
+  if (!pending) return null;
+  return { id: pending.id, progress: await progressForPending(db, listingId, pending, fingerprint, total) };
+}
+
+// Immutable evidence of the precise approved composition, not a separate
+// contact/creative database. Only accepted compose keys are preserved. On
+// recovery the current canonical listing + rule gates render it again and
+// must match the original fingerprint before the next batch is allowed.
+function composeSnapshot(body: Record<string, unknown>, subject: string, variant: string) {
+  const snapshot: Record<string, string | number | string[]> = { subject, campaign_style: variant };
+  for (const key of ["headline","intro","locationBlurb","purchaseStructure","maintenance","currentRent","leaseExpiration"]) {
+    if (typeof body[key] === "string") snapshot[key] = body[key] as string;
+  }
+  if (Array.isArray(body.benefitBullets)) snapshot.benefitBullets = body.benefitBullets.map(String);
+  const sqft = parseMoney(body.sqft);
+  if (sqft !== null && sqft !== undefined) snapshot.sqft = sqft;
+  return snapshot;
+}
+
+type RecoveryOffer = { id: string; source: "upload" | "crm" | "saved_search"; audience: CampaignRecipient[];
+  compose: Record<string, unknown>; progress: BatchProgress };
+async function recoveryOffer(db: CampaignDb, listingId: string, pending: PendingLiveRun | null, actor: string): Promise<RecoveryOffer | null> {
+  if (!pending?.id || pending.actor !== actor) return null;
+  const c = pending.changes, source = c.audience_source;
+  if (source !== "upload" && source !== "crm" && source !== "saved_search") return null;
+  const {clean, received, invalid, duplicate} = normalizeRecipients(c.reviewed_audience);
+  const total = c.reviewed_count, compose = obj(c.reviewed_compose);
+  if (!nonnegativeInt(total) || !total || total !== received || total !== clean.length ||
+      invalid || duplicate || typeof compose.subject !== "string" || typeof compose.campaign_style !== "string") return null;
+  const progress = await batchProgress(db, listingId, pending.id, total);
+  if (!progress || progress.offset >= total) return null;
+  return {id:pending.id,source,audience:clean,compose:composeSnapshot(compose,compose.subject,compose.campaign_style),progress};
+}
+
 export async function POST(req: NextRequest) {
+  const requestStarted = Date.now();
   // Read-only guard first (blocks all writes when the site is in read-only mode).
   const writeBlock = assertWriteAllowed();
   if (writeBlock) return writeBlock;
@@ -188,10 +271,33 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Listing not found" }, { status: 404 });
   }
 
+  const caps = listingCapabilities(auth, row);
+  // Public, compliant preview is not authority to perform a seller-side campaign.
+  if ((caps.sourceClass === "mallan-local" || mode !== "preview") && !caps.mayManageMallanLocalListing) {
+    return NextResponse.json(caps.mayViewHistory ? CAPABILITY_DENIED.SOURCE_OWNED : CAPABILITY_DENIED.ACCESS, { status: 403 });
+  }
+
+  // A reopened composer can recover the exact confirmed review even when a
+  // recipient is no longer selectable. Never expose another sender\'s snapshot.
+  const pendingPreview = mode === "preview" && caps.mayManageMallanLocalListing
+    ? await pendingLiveRun(prisma, listing_id) : null;
+  const offer = pendingPreview ? await recoveryOffer(prisma, listing_id, pendingPreview, String(auth.userId)) : null;
+  const requestedResume = mode === "preview" && typeof body.resume_review_id === "string" ? body.resume_review_id : null;
+  const recovering = requestedResume !== null;
+  if (recovering) {
+    if (!offer || offer.id !== requestedResume) {
+      return NextResponse.json({ error: "No confirmed reviewed campaign is available for recovery by this sender." }, { status: 409 });
+    }
+    body = { ...offer.compose, listing_id, mode, audience_source: offer.source, recipients: offer.audience };
+  }
+
   // Prisma returns BigInt PKs; the DTO wants a string id. The listing's attribution below comes from where the listing comes from (the listing id and rls_eligible), as does the DTO's own
   // provenance. The DTO is used for the address, price, media and URL.
   const dbListing = {
     ...row,
+    // Association is authorization-only, never public listing provenance.
+    agent_id: undefined,
+    owner_client_id: undefined,
     id: String(row.id),
   } as unknown as DbListing;
 
@@ -226,6 +332,32 @@ export async function POST(req: NextRequest) {
       },
       { status: 422 },
     );
+  }
+
+  // The existing publish gate, not a marketing-only status rule. A draft may
+  // be prepared privately, but cannot become a live property advertisement.
+  if ((mode === "live" || recovering) && !isDisplayReadyStatus(row.status)) {
+    return NextResponse.json({ error: "Activate/publish this listing through its existing listing workspace before live marketing." }, { status: 422 });
+  }
+
+  // The published listing's canonical rental fee fields travel with every
+  // rental advertisement, rather than being retyped in the campaign. Apply the
+  // SAME fee rule as edit-save/status publication to saved and projected data.
+  const rawFees = obj(row.raw_data), storedFees = obj(row.features);
+  const displayFees = {
+    AdditionalFeeYN: dto.additionalFeeYN === true ||
+      [rawFees, storedFees].some(d => d.AdditionalFeeYN === true || d.AdditionalFeeYN === "true" ||
+        (Number.isFinite(Number(d.AdditionalFee)) && Number(d.AdditionalFee) > 0)),
+    AdditionalFee: dto.additionalFee,
+    AdditionalFeeDescription: dto.additionalFeeDescription,
+    MoveInCostsAmount: dto.moveInCostsAmount,
+    MoveInCostsComments: dto.moveInCostsComments,
+  };
+  if (rental) {
+    const feeCheck = [checkFeeDisclosure(rawFees), checkFeeDisclosure(storedFees), checkFeeDisclosure(displayFees)].find(c => !c.ok);
+    if (feeCheck) {
+      return NextResponse.json({ error: feeCheck.reason, code: "FARE_FEE_DISCLOSURE", field: "MoveInCostsAmount" }, { status: 422 });
+    }
   }
 
   // ── Fair Housing scan on agent-composed free text ───────────────────────────
@@ -290,6 +422,7 @@ export async function POST(req: NextRequest) {
     sqft,
     propertyType: dto.propertyType ?? null,
     maintenance: rental ? null : strOrNull(body.maintenance),
+    rentalFeeDetails: rental ? rentalFeeDetails(dto) : undefined,
     currentRent: variant === "investor" ? strOrNull(body.currentRent) : null,
     leaseExpiration: variant === "investor" ? strOrNull(body.leaseExpiration) : null,
     // The template inserts the CTA URL RAW into an href, so escape it at the
@@ -322,7 +455,44 @@ export async function POST(req: NextRequest) {
 
   // ── Recipients: normalize + dedup + suppression filter (defense-in-depth) ────
   const { clean, received, duplicate, invalid } = normalizeRecipients(body.recipients);
-  const { kept, suppressed } = await filterSuppressedRecipients(clean, leadFinder());
+  const offset = mode === "live" && body.batch_offset !== undefined ? body.batch_offset : 0;
+  if (!nonnegativeInt(offset)) return NextResponse.json({ error: "Invalid campaign batch offset" }, { status: 400 });
+  const continuing = mode === "live" && offset > 0;
+  const unavailable = new Set<string>();
+  if (clean.length && !caps.mayManageMallanLocalListing) return NextResponse.json(CAPABILITY_DENIED.SOURCE_OWNED, { status: 403 });
+  const source = body.audience_source === "crm" || body.audience_source === "saved_search" ? body.audience_source : "upload";
+  if (source !== "upload" && clean.length) {
+    if (clean.some(r => !r.clientId || !/^[1-9]\d*$/.test(r.clientId))) {
+      return NextResponse.json({ error: "Choose current CRM clients again" }, { status: 409 });
+    }
+    const roles = rental ? ["tenant", "renter"] : ["buyer"];
+    const parties = await prisma.lead.findMany({
+      where: { id: { in: clean.map(r => BigInt(r.clientId!)) }, consent_captured_at: { not: null },
+        last_unsubscribe_at: null,
+        OR: [{ roles: { hasSome: roles } }, { enabled_workspaces: { hasSome: roles } }],
+        ...(auth.role !== "BROKER" ? { agent_id: auth.userId } : {}) },
+      select: { id: true, email: true },
+    });
+    const emails = new Map(parties.map(c => [String(c.id), c.email.trim().toLowerCase()]));
+    for (const r of clean) if (emails.get(r.clientId!) !== r.email) unavailable.add(r.email);
+    if (unavailable.size && !continuing && !recovering) {
+      return NextResponse.json({ error: "CRM audience has changed or consent is no longer valid. Select recipients again." }, { status: 409 });
+    }
+  }
+  const { kept, suppressed } = await filterSuppressedRecipients(clean, filterSuppressedEmails);
+  // A continuation receives the exact reviewed list, including entries that
+  // became ineligible meanwhile; they are skipped, never replaced. A fresh
+  // review excludes suppressed addresses before calculating its audience.
+  const audience = (continuing || recovering ? clean : kept).slice().sort((a,b) => a.email.localeCompare(b.email));
+  const allowed = new Set(kept.map(r => r.email));
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    String(auth.userId), listing_id, source, subject, html,
+    audience.map(r => [r.email, r.clientId ?? ""]),
+  ])).digest("hex");
+  // Fresh reviews are legitimate separate runs even when the content is
+  // identical. Bind this run identifier to its exact content/audience.
+  const keyFor = (id: string) => createHash("sha256").update(JSON.stringify([id, fingerprint])).digest("hex");
+  let reviewId = typeof body.review_id === "string" ? body.review_id : "";
   const counts = {
     received,
     valid: clean.length,
@@ -332,8 +502,21 @@ export async function POST(req: NextRequest) {
     deliverable: kept.length,
   };
 
-  // Preview: render + gate + FH only. No recipients required, no delivery, no audit.
+  // Preview is read-only. Offer continuation only for a confirmed previous
+  // chunk with EXACT matching content and audience. Otherwise require review
+  // of the unconfirmed run before repeating the same campaign.
   if (mode === "preview") {
+    const priorProgress = pendingPreview && audience.length && pendingPreview.actor === String(auth.userId)
+      ? await progressForPending(prisma, listing_id, pendingPreview, fingerprint, audience.length) : null;
+    const resume = pendingPreview?.id && priorProgress && priorProgress.offset < audience.length ? priorProgress : null;
+    if (recovering && (!resume || pendingPreview?.id !== requestedResume)) {
+      return NextResponse.json({ error: "The listing, sender, or approved content changed. The previous run must be reconciled; do not resend it." }, { status: 409 });
+    }
+    const blocked = pendingPreview && !resume
+      ? offer ? "A confirmed unfinished campaign exists. Resume its recorded review rather than starting over."
+        : "An unfinished campaign is recorded for this listing. Check its unverified outcome before another send."
+      : null;
+    reviewId = resume && pendingPreview?.id ? pendingPreview.id : randomUUID();
     return NextResponse.json({
       mode,
       listing_id,
@@ -341,31 +524,45 @@ export async function POST(req: NextRequest) {
       html,
       listing: { address: emailData.address, price: emailData.price, url: emailData.detailUrl, photoCount: photoUrls.length, listing_type: rental ? "rent" : "sale", campaign_style: variant },
       counts,
+      review_id: reviewId,
+      review_key: keyFor(reviewId),
+      resume_offset: resume?.offset || 0,
+      prior_result: resume ? { sent: resume.sent, failed: resume.failed, skipped: resume.skipped } : null,
+      live_blocked_reason: blocked,
+      review_recipients: caps.mayManageMallanLocalListing ? (recovering ? audience : kept) : [],
+      audience_source: source,
+      ...(recovering && offer ? { reviewed_compose: offer.compose } : {}),
+      resume_offer: offer ? { review_id: offer.id, processed: offer.progress.offset, total: offer.audience.length } : null,
+      max_recipients: MAX_CAMPAIGN_RECIPIENTS,
+      live_enabled: process.env.CAMPAIGN_LIVE_SEND_ENABLED === "true" && caps.mayManageMallanLocalListing,
+      test_address: caps.mayManageMallanLocalListing ? agentEmail : null,
     });
   }
 
   // From here we need recipients.
-  if (kept.length === 0) {
+  if (audience.length === 0) {
     return NextResponse.json({ error: "No deliverable recipients after validation + suppression.", counts }, { status: 400 });
   }
-  if (kept.length > MAX_CAMPAIGN_RECIPIENTS) {
+  if (audience.length > MAX_CAMPAIGN_RECIPIENTS) {
     return NextResponse.json(
-      { error: `Deliverable count ${kept.length} exceeds the cap of ${MAX_CAMPAIGN_RECIPIENTS}. Split the campaign.`, counts },
+      { error: `Reviewed count ${audience.length} exceeds the cap of ${MAX_CAMPAIGN_RECIPIENTS}. Split the campaign.`, counts },
       { status: 400 },
     );
   }
 
   // Mode-specific pre-flight guards.
   let testAllowlist: readonly string[] | undefined;
+  let sendRecipients = kept;
+  let reservation: { previous: BatchProgress; batchId: string } | null = null;
   const dryRun = mode === "dry_run";
   if (mode === "test") {
-    const list = Array.isArray(body.testAllowlist)
-      ? (body.testAllowlist as unknown[]).map((a) => String(a).trim().toLowerCase()).filter(Boolean)
-      : [];
-    if (list.length === 0) {
-      return NextResponse.json({ error: "test mode requires a non-empty testAllowlist." }, { status: 400 });
+    // A dedicated test to the authenticated sender, NOT a slice of the real
+    // audience and not an arbitrary external address.
+    if (!agentEmail || !EMAIL_RE.test(agentEmail)) {
+      return NextResponse.json({ error: "No authenticated agent email for a test send" }, { status: 400 });
     }
-    testAllowlist = list;
+    testAllowlist = [agentEmail.trim().toLowerCase()];
+    sendRecipients = [{ email: testAllowlist[0], name: agentName }];
   }
   if (mode === "live") {
     // Fail-closed staging: live delivery is OFF unless explicitly enabled.
@@ -378,9 +575,10 @@ export async function POST(req: NextRequest) {
     // The reviewed count must match what we computed, or the list changed under
     // the operator — refuse rather than blast a different audience than approved.
     const confirmed = Number(body.confirmedCount);
-    if (!Number.isFinite(confirmed) || confirmed !== counts.deliverable) {
+    if (!RUN_ID_RE.test(reviewId) || !Number.isFinite(confirmed) || confirmed !== audience.length ||
+        offset >= audience.length || body.review_key !== keyFor(reviewId)) {
       return NextResponse.json(
-        { error: "confirmedCount does not match the deliverable count — re-review before sending.", counts },
+        { error: "The reviewed content or audience no longer matches — re-review before sending.", counts },
         { status: 409 },
       );
     }
@@ -397,42 +595,97 @@ export async function POST(req: NextRequest) {
   // instead enforces the CAN-SPAM requirements: fail-closed opt-out suppression per
   // recipient (via sendEmail), a signed one-click List-Unsubscribe, and the physical
   // postal address in the footer. Recipients that have unsubscribed are never sent.
-  const campaign_id = strOrUndef(body.campaign_id) || randomUUID();
+  const campaign_id = mode === "live" ? reviewId : randomUUID();
   const ipAddress = req.headers.get("x-forwarded-for") ?? undefined;
   const sessionUser = { userId: auth.userId, userType: auth.userType } as SessionUser;
 
-  // Campaign-level audit row (the grouping anchor).
-  await prisma.auditEvent.create({
-    data: {
-      action: "email:campaign_started",
-      entity_type: "listing",
-      entity_id: listing_id,
-      user_type: auth.userType,
-      user_id: auth.userId,
-      changes: { campaign_id, mode, subject, counts } as Prisma.InputJsonValue,
-      ip_address: ipAddress ?? null,
-    },
-  });
+  const startData = {
+    action: "email:campaign_started", entity_type: "listing", entity_id: listing_id,
+    user_type: auth.userType, user_id: auth.userId,
+    changes: { campaign_id, mode, subject, counts, audience_source: source,
+      ...(mode === "live" ? { content_fingerprint: fingerprint, review_key: keyFor(reviewId),
+        reviewed_count: audience.length, html_snapshot: html,
+        // Persist explicit JSON-safe fields; the Party interface itself does not
+        // implement Prisma's JSON index signature. Preserve the exact reviewed
+        // order, name, email and optional canonical client association.
+        reviewed_audience: audience.map(({ email, name, clientId }): Prisma.InputJsonObject => ({
+          email, name, ...(clientId !== undefined ? { clientId } : {}),
+        })),
+        reviewed_compose: composeSnapshot(body, subject, variant) } : {}) } satisfies Prisma.InputJsonObject,
+    ip_address: ipAddress ?? null,
+  };
+  if (mode === "live") {
+    if (!Number.isFinite(THROTTLE_MS) || THROTTLE_MS < 0 || THROTTLE_MS >= LIVE_SEND_WINDOW_MS ||
+        Date.now() - requestStarted >= LIVE_SEND_WINDOW_MS) {
+      return NextResponse.json({ error: "No delivery started: request or configured pacing cannot fit the send window. Refresh and review." }, { status: 503 });
+    }
+    // Lock the listing briefly while reserving a chunk; no SMTP in a DB
+    // transaction. Exact review/run identity is independent from content.
+    // Concurrent same-run requests cannot reserve the same recipients twice.
+    reservation = await prisma.$transaction(async tx => {
+      const lock = "listing-campaign:" + listing_id;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lock}))`;
+      const previous = await auditRow(tx, listing_id, "email:campaign_started", "campaign_id", campaign_id);
+      let progress = EMPTY_PROGRESS;
+      if (offset === 0) {
+        if (previous || await incompleteSameReview(tx, listing_id, fingerprint, audience.length)) return null;
+        await tx.auditEvent.create({ data: startData });
+      } else {
+        const c = obj(previous?.changes);
+        if (!previous || c.content_fingerprint !== fingerprint || c.review_key !== keyFor(reviewId) ||
+            c.reviewed_count !== audience.length ||
+            await auditRow(tx, listing_id, "email:campaign_completed", "campaign_id", campaign_id)) return null;
+        const saved = await batchProgress(tx, listing_id, campaign_id, audience.length);
+        if (!saved || saved.offset !== offset) return null;
+        progress = saved;
+      }
+      const batchId = randomUUID();
+      await tx.auditEvent.create({ data: { ...startData, action: "email:campaign_batch_started",
+        changes: { campaign_id, mode, batch_id: batchId, offset } as Prisma.InputJsonValue } });
+      return { previous: progress, batchId };
+    });
+    if (!reservation) return NextResponse.json({ error: "This reviewed campaign or batch already started, completed, or has an unverified outcome. Review recorded activity; do not resend it.", campaign_id }, { status: 409 });
+    sendRecipients = audience.slice(offset, offset + LIVE_BATCH_SIZE);
+  } else await prisma.auditEvent.create({ data: startData });
 
   let sent = 0;
   let failed = 0;
   let skipped = 0;
   const results: { email: string; status: "sent" | "failed" | "skipped"; reason?: string }[] = [];
 
-  for (const r of kept) {
-    const result = await sendEmail(r.email, subject, html, sessionUser, {
-      channel: "listings",
-      replyTo: agentEmail || undefined,
-      dryRun,
-      testAllowlist,
-    });
+  for (const r of sendRecipients) {
+    // Finish only recorded attempts. A single slow provider call can still
+    // time out; its reserved chunk is then explicitly unverified, not retried.
+    if (reservation && results.length > 0 && Date.now() - requestStarted >= LIVE_SEND_WINDOW_MS) break;
+    const noLongerEligible = continuing && (unavailable.has(r.email) || !allowed.has(r.email));
+    const result: Awaited<ReturnType<typeof sendEmail>> = noLongerEligible ? { success: false, _suppressed: true } :
+      await sendEmail(r.email, subject, html, sessionUser, {
+        channel: "listings",
+        replyTo: agentEmail || undefined,
+        dryRun,
+        testAllowlist,
+      });
+
+    // The shared SMTP adapter deliberately sanitizes provider exceptions to
+    // this generic text. It cannot prove non-acceptance (e.g. a lost response
+    // after DATA). Leave the reserved batch unconfirmed, never mark it failed
+    // and then allow an automatic retry or a new run over unknown recipients.
+    if (reservation && !result.success && result.error === "SMTP send failed") {
+      await prisma.auditEvent.create({ data: {
+        action: "email:outcome_unverified", entity_type: "email", entity_id: r.email,
+        user_type: auth.userType, user_id: auth.userId,
+        changes: { campaign_id, listing_id, mode, reason: "provider_outcome_unverified" } as Prisma.InputJsonValue,
+        ip_address: ipAddress ?? null,
+      } });
+      return NextResponse.json({ error: "Mail provider submission outcome is unverified. Delivery stopped; review the existing campaign before any further send.", campaign_id }, { status: 503 });
+    }
 
     let status: "sent" | "failed" | "skipped";
     let reason: string | undefined;
     if (result._dryRun) { status = "skipped"; reason = "dry_run"; skipped++; }
     else if (result._skippedTestMode) { status = "skipped"; reason = "not_in_test_allowlist"; skipped++; }
-    else if (result._suppressed) { status = "skipped"; reason = "unsubscribed"; skipped++; }
-    else if (result.success) { status = "sent"; sent++; }
+    else if (result._suppressed) { status = "skipped"; reason = noLongerEligible && unavailable.has(r.email) ? "crm_audience_no_longer_eligible" : "unsubscribed"; skipped++; }
+    else if (result.success && !result._devMode) { status = "sent"; sent++; }
     else { status = "failed"; reason = result._suppressionError ? "suppression_lookup_error" : (result.error || "send_failed"); failed++; }
 
     results.push({ email: r.email, status, reason });
@@ -451,31 +704,61 @@ export async function POST(req: NextRequest) {
     if (THROTTLE_MS > 0 && !dryRun) await sleep(THROTTLE_MS);
   }
 
-  // Campaign-completion audit row.
-  await prisma.auditEvent.create({
-    data: {
-      action: "email:campaign_completed",
-      entity_type: "listing",
-      entity_id: listing_id,
-      user_type: auth.userType,
-      user_id: auth.userId,
-      changes: { campaign_id, mode, sent, failed, skipped, deliverable: counts.deliverable } as Prisma.InputJsonValue,
-      ip_address: ipAddress ?? null,
-    },
-  });
+  // Each completed chunk records the cumulative evidence, then the final
+  // chunk atomically closes that ONE run. A retry after a lost response may
+  // resume only the next confirmed offset (not the chunk just sent).
+  let progress: { processed: number; total: number; next_offset: number; complete: boolean } | undefined;
+  let totalSent = sent, totalFailed = failed, totalSkipped = skipped;
+  if (reservation) {
+    const next = offset + results.length;
+    totalSent += reservation.previous.sent;
+    totalFailed += reservation.previous.failed;
+    totalSkipped += reservation.previous.skipped;
+    const complete = next === audience.length;
+    progress = { processed: next, total: audience.length, next_offset: next, complete };
+    const changes = { campaign_id, mode, sent: totalSent, failed: totalFailed, skipped: totalSkipped,
+      subject, audience_source: source, content_fingerprint: fingerprint };
+    await prisma.$transaction(async tx => {
+      await tx.auditEvent.create({ data: { ...startData, action: "email:campaign_batch_completed",
+        changes: { ...changes, batch_id: reservation!.batchId, offset, next_offset: next,
+          deliverable: next, reviewed_count: audience.length } as Prisma.InputJsonValue } });
+      if (complete) await tx.auditEvent.create({ data: { ...startData, action: "email:campaign_completed",
+        changes: { ...changes, deliverable: audience.length } as Prisma.InputJsonValue } });
+    });
+  } else {
+    await prisma.auditEvent.create({ data: { ...startData, action: "email:campaign_completed",
+      changes: { campaign_id, mode, sent, failed, skipped, deliverable: sendRecipients.length, subject, audience_source: source } as Prisma.InputJsonValue } });
+  }
 
   return NextResponse.json({
-    campaign_id,
-    mode,
-    listing_id,
-    subject,
-    counts,
-    result: { sent, failed, skipped },
+    campaign_id, mode, listing_id, subject, counts,
+    result: { sent: totalSent, failed: totalFailed, skipped: totalSkipped },
     recipients: results,
+    ...(progress ? { progress } : {}),
   });
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+// Format existing public DTO facts only; do not infer who pays or sum amounts.
+function rentalFeeDetails(dto: ReturnType<typeof dbListingToPublicDTO>) {
+  const details: { label: string; value: string }[] = [];
+  const add = (label: string, value: unknown) => {
+    if (typeof value === "string" && value.trim() && !details.some(d => d.value === value.trim())) details.push({label, value: value.trim()});
+  };
+  const dollars = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? new Intl.NumberFormat("en-US", {style:"currency",currency:"USD",maximumFractionDigits:2}).format(value) : null;
+  add("Move-in costs", dto.moveInCosts);
+  add("Recorded move-in fee amount", dollars(dto.moveInCostsAmount));
+  add("Move-in fee details", dto.moveInCostsComments);
+  add("Tenant pays", dto.tenantPays);
+  add("Tenant fee details", dto.tenantPaysDescription);
+  add("Ongoing fees", dto.ongoingFees);
+  if (dto.additionalFee !== dto.moveInCostsAmount) add("Additional fee amount", dollars(dto.additionalFee));
+  add("Additional fee details", dto.additionalFeeDescription);
+  add("Fee frequency", dto.feeFrequency);
+  return details;
+}
 
 function dtoAddressLine(dto: ReturnType<typeof dbListingToPublicDTO>): string {
   const a = dto.address;

@@ -501,6 +501,8 @@ export interface InvestorListingEmailData {
   sqft?: number | null;
   propertyType?: string | null;
   maintenance?: string | null;
+  /** Read-only disclosure facts from the canonical rental DTO, not composer copy. */
+  rentalFeeDetails?: {label: string; value: string}[];
   currentRent?: string | null;
   leaseExpiration?: string | null;
   detailUrl: string;
@@ -637,6 +639,11 @@ export function investorListingEmail(d: InvestorListingEmailData): string {
 
     <!-- Figures -->
     <tr><td style="padding:18px 32px 0;">${bandHtml}</td></tr>
+    ${rental ? `<!-- Rental fee disclosure: canonical listing data only -->
+    <tr><td style="padding:20px 32px 0;">
+      ${sectionTitle("Rental Fees & Disclosures", gold, sans)}
+      ${d.rentalFeeDetails?.length ? d.rentalFeeDetails.map(f => `<p style="font-size:14px;color:${ink};margin:0 0 6px;font-family:${sans};"><strong>${p(f.label)}:</strong> ${p(f.value)}</p>`).join("") : `<p style="font-size:14px;color:${ink};margin:0;font-family:${sans};">No fee details recorded here. See the listing or contact the agent for itemized rental terms.</p>`}
+    </td></tr>` : ""}
     ${investor ? `<!-- Interactive calculators on the listing page -->
     <tr><td align="center" style="padding:14px 32px 0;">
       <a href="${d.detailUrl}#investor-calculator" style="font-size:14px;color:${gold};font-weight:700;text-decoration:none;font-family:${sans};letter-spacing:.2px;">&#128200; Cash-on-Cash &nbsp;&middot;&nbsp; &#128202; ROI calculator &rarr;</a>
