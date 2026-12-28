@@ -9570,6 +9570,9 @@ var Panels = (function () {
               : '<button class="btn btn-sm btn-outline" onclick="Router.navigate(\'/workspace/listing/' + E(l.listing_id || lid) + '/overview\')">Open listing</button>' +
                 (l.workspace_capabilities && l.workspace_capabilities.mayManageMallanLocalListing && !/closed|sold|leased|withdrawn|cancelled|expired/i.test(l.status || '') ?
                   '<button class="btn btn-sm btn-gold" onclick="openListingCampaign(\'' + E(l.listing_id || lid) + '\')"><i class="fas fa-paper-plane mr-1"></i>Eblast</button>' : '') +
+                (l.mls_id === null && l.workspace_capabilities && l.workspace_capabilities.mayManageMallanLocalListing === true &&
+                  !/closed|sold|leased|withdrawn|cancelled|canceled|expired/i.test(l.status || '') ?
+                  '<button class="btn btn-sm btn-outline text-red-500 hover:text-red-700" data-listing-id="' + E(lid) + '" data-listing-address="' + E(addr) + '" onclick="Panels._deleteListing(this.dataset.listingId, this.dataset.listingAddress)" title="Withdraw Listing"><i class="fas fa-trash"></i></button>' : '') +
                 (l.workspace_capabilities && l.workspace_capabilities.sourceClass === 'mallan-rls-return-copy' ?
                   '<span class="text-xs text-amber-800 self-center">RLS return · review link</span>' : '')) +
           '</div></td>' +

@@ -16,6 +16,7 @@
  *      other internal-only fields.
  */
 
+import { NextRequest } from "next/server";
 import { buildPrismaMock, makeRequest, readJson } from "./helpers";
 
 const { prisma: prismaMock, calls: prismaCalls } = buildPrismaMock();
@@ -193,7 +194,7 @@ describe("A-1 — POST /api/portal/offers seller-side PortalEvent masking", () =
 });
 
 describe("A-1 (regression) — GET /api/portal/offers still masks buyer in response", () => {
-  it('seller GET response shows "Buyer (via your agent)" not the buyer\'s real name', async () => {
+  it.each(["", "?workspace=seller"])('seller GET %s masks buyer identity and notes', async (query) => {
     requireAuthMock.mockResolvedValueOnce(SELLER_AUTH);
 
     // Seller lead
@@ -232,10 +233,8 @@ describe("A-1 (regression) — GET /api/portal/offers still masks buyer in respo
     ]);
 
     const route = await import("@/app/api/portal/offers/route");
-    const req = makeRequest({
-      method: "GET",
-      url: "http://localhost/api/portal/offers",
-    });
+    // Use NextRequest: the production route reads nextUrl.searchParams.
+    const req = new NextRequest("http://localhost/api/portal/offers" + query);
     const res = await route.GET(req);
     expect(res.status).toBe(200);
 
@@ -254,6 +253,28 @@ describe("A-1 (regression) — GET /api/portal/offers still masks buyer in respo
     expect(json.offers[0].from?.name).toBe("Buyer (via your agent)");
     expect(json.offers[0].from).not.toHaveProperty("id");
     expect(json.offers[0].comment).toBe("Offer: $1,450,000");
+    const findListings = (prismaMock as { listing: { findMany: jest.Mock } }).listing.findMany;
+    expect(findListings).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        owner_client_id: SELLER_AUTH.userId,
+        ...(query ? { listing_type: "sale" } : {}),
+      }),
+    }));
+  });
+
+  it.each(["landlord", "buyer"])("seller cannot select the %s workspace", async (workspace) => {
+    requireAuthMock.mockResolvedValueOnce(SELLER_AUTH);
+    (prismaMock as { lead: { findUnique: jest.Mock } }).lead.findUnique = jest.fn(async () => ({
+      portal_role: "seller",
+      enabled_workspaces: ["seller"],
+      agent_id: 50n,
+    }));
+    const listings = (prismaMock as { listing: { findMany: jest.Mock } }).listing;
+    listings.findMany = jest.fn(async () => []);
+    const route = await import("@/app/api/portal/offers/route");
+    const res = await route.GET(new NextRequest("http://localhost/api/portal/offers?workspace=" + workspace));
+    expect(res.status).toBe(403);
+    expect(listings.findMany).not.toHaveBeenCalled();
   });
 });
 
